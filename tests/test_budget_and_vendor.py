@@ -84,6 +84,21 @@ class SimulateBudgetTests(unittest.TestCase):
         self.assertEqual([h["heading"] for h in r["lost_headings"]],
                          ["# Real heading"])
 
+    def test_example_fences_across_cut(self):
+        for inner in ("```", "~~~", "````python"):
+            with self.subTest(inner=inner):
+                text = ("````md\n" + inner + "\n# Example\n"
+                        "  `````  \n  ## C#\n")
+                r = sc.simulate_budget([("a.md", text)], max_lines=1)
+                self.assertEqual(r["lost_headings"], [
+                    {"file": "a.md", "line": 5, "heading": "## C#"}])
+
+    def test_unclosed_fence_does_not_hide_next_files_sections(self):
+        r = sc.simulate_budget([("a.md", "~~~\n# Example"),
+                                ("b.md", "# Real")], max_lines=1)
+        self.assertEqual(r["lost_headings"], [
+            {"file": "b.md", "line": 1, "heading": "# Real"}])
+
     def test_chain_counts_join_bytes(self):
         a, b = "a" * 10 + "\n", "b" * 10 + "\n"  # 11 bytes each
         self.assertFalse(sc.simulate_budget([("1", a), ("2", b)],

@@ -64,6 +64,11 @@ class FindPointerTests(unittest.TestCase):
             self.found("⏳ terms: `a.md` · ⏳ hours: `b.md` · ⏳ cash: ledger"),
             [(1, "a.md", None), (1, "b.md", None), (1, None, None)])
 
+    def test_only_matching_fence_ends_example(self):
+        text = ("~~~~markdown\n~~~\n⏳ cap: `example.md`\n"
+                "```\n⏳ cap: `another.md`\n~~~~~\n⏳ cap: `real.md`")
+        self.assertEqual(self.found(text), [(7, "real.md", None)])
+
     def test_code_is_documentation_not_a_pointer(self):
         text = ("Write `⏳ <what>: <owner>` instead.\n"
                 "```\n⏳ cap: `gone.md`\n```\n"

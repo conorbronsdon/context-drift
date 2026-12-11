@@ -2108,7 +2108,30 @@ def _match_pointer(text):
     return None
 
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+class _MarkdownFence:
+    """Skip delimiters and contents of fenced examples within one file."""
+
+    def __init__(self):
+        self.opener = None
+
+    def skip(self, line):
+        match = _FENCE.match(line)
+        if not match:
+            return self.opener is not None
+        marker = match.group(1)
+        rest = line[match.end():]
+        if self.opener is not None:
+            if marker.startswith(self.opener) and not rest.strip():
+                self.opener = None
+        elif marker.startswith("`") and "`" in rest:
+            # Backtick fence info strings cannot contain backticks.
+            return False
+        else:
+            self.opener = marker
+        return True
 
 
 def _code_spans(line):
@@ -2138,12 +2161,9 @@ def _clean_target(raw):
 def find_pointers(text, marker=POINTER_MARKER):
     """Yield (line, raw_target_or_None, repo_hint_or_None) per marker."""
     lines = text.split("\n")
-    in_fence = False
+    fence = _MarkdownFence()
     for i, line in enumerate(lines):
-        if _FENCE.match(line):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+        if fence.skip(line):
             continue
         spans = _code_spans(line)
         start = 0
@@ -2388,7 +2408,7 @@ VALID_LEVELS = {"error", "warn"}
 VALID_COMBINE = {"none", "ancestors", "codex"}
 VALID_PARTS = {"file", "skill-description"}
 CODEX_NAMES = ("AGENTS.override.md", "AGENTS.md")
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(\S.*?)(?:[ \t]+#+)?$")
 # What Codex puts between concatenated files ("joined with blank lines").
 _CHAIN_JOIN = "\n\n"
 
@@ -2541,8 +2561,8 @@ def simulate_budget(segments, max_lines=None, max_bytes=None,
                     max_chars=None):
     """Find where a load limit cuts. segments: [(file, text)] in load order.
 
-    Returns None when everything fits, else a dict naming the last loaded
-    line, the counts, and every Markdown heading past the cut."""
+    Returns counts and an over flag. When over budget, also reports the
+    last loaded line and Markdown headings past the cut."""
     lines = []  # (file, lineno, text-with-newline)
     for idx, (fname, text) in enumerate(segments):
         if idx:
@@ -2575,16 +2595,14 @@ def simulate_budget(segments, max_lines=None, max_bytes=None,
     first = next(((f, n) for f, n, _ in lines[cut:] if f is not None),
                  (None, 0))
     lost = []
-    in_fence = False
+    fence = _MarkdownFence()
     for i, (fname, n, text) in enumerate(lines):
         if fname is None:
+            fence = _MarkdownFence()
             continue
-        if text.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
+        if fence.skip(text) or i < cut:
             continue
-        if in_fence or i < cut:
-            continue
-        m = _HEADING_RE.match(text.rstrip("\r\n"))
+        m = _HEADING_RE.match(text.rstrip())
         if m:
             lost.append({"file": fname, "line": n,
                          "heading": f"{m.group(1)} {m.group(2)}"})
