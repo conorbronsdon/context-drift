@@ -46,7 +46,7 @@ class HookTests(unittest.TestCase):
         e["PATH"] = os.pathsep.join(
             os.path.dirname(shutil.which(t)) for t in ("git", "python3"))
         e.update(env)
-        return subprocess.run(["bash", HOOK], cwd=self.root, env=e,
+        return subprocess.run([shutil.which("bash"), HOOK], cwd=self.root, env=e,
                               capture_output=True, text=True)
 
     def in_sync(self):

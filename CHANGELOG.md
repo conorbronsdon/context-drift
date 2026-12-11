@@ -47,6 +47,14 @@ All notable changes to ssot-check are documented here. The format follows
   `scripts/demo_setup.sh` builds the demo repo for `demo.tape`. The social
   preview card shows the same and drops its stale "45 tests" line.
 
+### Fixed
+
+- `budget` and `pointers` now ignore examples inside longer Markdown
+  fences even when they contain shorter fences or a different delimiter.
+  An unclosed fence in one file no longer hides sections in the next.
+  Budget reports also recognize headings indented up to three spaces
+  and preserve trailing hashes in names like C#.
+
 ## [0.3.1] — 2026-11-24
 
 ### Security
