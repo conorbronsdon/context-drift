@@ -518,8 +518,17 @@ and lists under **NOT FIXED**, every copy it cannot rewrite with certainty:
 - a `json` copy, or a `date` fact;
 - a **canonical suspect**: a monotonic copy higher than its canonical, where
   the canonical is probably the stale side;
-- a pattern that matches more than once in the file, or two facts whose
-  edits overlap.
+- an ambiguous canonical or copy pattern, or two facts whose edits overlap,
+- a replacement that would invalidate a matched pattern or disturb another
+  canonical or in-sync value in the same document,
+- a file whose contents changed between planning and the write check.
+
+Multiple copies in a file keep separate rules. For example, with a monotonic
+canonical of 1,268, a stale count of 1,100 can be updated while 1,300 in
+another location stays untouched for review. In JSON, `locator_index` is
+the zero-based position in the fact's `copies` list, shared by all files
+expanded from one glob. Writes are per file. A refusal can accompany other
+successful edits, so review the final report and working tree.
 
 Exit codes: `0` when nothing is drifted, or when `--write` fixed everything;
 `1` when a dry run would change something, or when anything was refused or is
