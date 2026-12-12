@@ -1650,6 +1650,11 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
     if manifest.get("budgets"):
         extra["budgets"] = check_budgets(root, manifest["budgets"],
                                          ignore_paths)
+    vendor = extra.get("vendored", {}).get("summary", {})
+    budget = extra.get("budgets", {}).get("summary", {})
+    vendor_problems = sum(vendor.get(k, 0) for k in
+                          ("stale", "edited", "missing", "unverified"))
+    budget_problems = budget.get("over", 0) + budget.get("unreadable", 0)
     for sub in extra.values():
         exit_code = max(exit_code, sub["exit_code"])
     return {
@@ -1663,7 +1668,10 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
         "summary": {
             "facts_checked": len(fact_results),
             **counts,
-            "problems": problems,
+            "fact_problems": problems,
+            "vendor_problems": vendor_problems,
+            "budget_problems": budget_problems,
+            "problems": problems + vendor_problems + budget_problems,
         },
         "strict": bool(strict),
         "exit_code": exit_code,
@@ -2503,11 +2511,11 @@ def _budget_files(root, patterns, ignore_paths, files_cache, exclude=()):
 
 def _frontmatter(text):
     """The raw lines of a leading '---' YAML block, or []."""
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    lines = text.removeprefix("\ufeff").splitlines()
+    if not lines or lines[0].rstrip() != "---":
         return []
     for i in range(1, len(lines)):
-        if lines[i].strip() in ("---", "..."):
+        if lines[i].rstrip() in ("---", "..."):
             return lines[1:i]
     return []
 
@@ -2519,7 +2527,7 @@ def _frontmatter_value(fm_lines, key):
         m = re.match(rf"^{re.escape(key)}\s*:\s?(.*)$", line)
         if not m:
             continue
-        head = m.group(1).strip()
+        head = _strip_comment(m.group(1).strip()).strip()
         cont = []
         for nxt in fm_lines[i + 1:]:
             if nxt.strip() and not nxt[:1].isspace():
@@ -2531,9 +2539,9 @@ def _frontmatter_value(fm_lines, key):
             if head[0] == "|":
                 return "\n".join(cont)
             return " ".join(c for c in cont if c)
-        if len(head) >= 2 and head[0] == head[-1] and head[0] in "'\"":
-            head = head[1:-1]
-        return " ".join([head] + [c for c in cont if c]).strip()
+        value = " ".join([head] + [_strip_comment(c).strip() for c in cont
+                                  if c and not c.startswith("#")]).strip()
+        return _unquote(value)
     return None
 
 
@@ -2551,7 +2559,16 @@ def _ondemand(rel, text):
     return ".claude" in parts
 
 
-def _chain(root, rel, mode="ancestors"):
+def _read_budget_file(path):
+    # Preserve CRLF for byte limits. Vendor hashes still normalize newlines.
+    try:
+        with open(path, encoding="utf-8", newline="") as stream:
+            return stream.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _chain(root, rel, mode="ancestors", read=_read_budget_file):
     """Files from the root down to rel's directory, root first.
 
     ancestors: files with rel's name in each ancestor directory.
@@ -2564,8 +2581,14 @@ def _chain(root, rel, mode="ancestors"):
     for depth in range(len(parts) + 1):
         for name in names:
             cand = "/".join(parts[:depth] + (name,))
-            text = _read_file(_resolve(root, cand))
+            path = _resolve(root, cand)
+            text = read(path)
             if text is None:
+                # An existing but unreadable override cannot be treated as
+                # empty. Retain it so each affected chain reports the gap.
+                if os.path.isfile(path):
+                    chain.append(cand)
+                    break
                 continue
             if mode == "codex" and not text.strip():
                 continue
@@ -2634,6 +2657,8 @@ def simulate_budget(segments, max_lines=None, max_bytes=None,
 
 
 def check_budgets(root, budgets, ignore_paths=None):
+    from functools import lru_cache
+    read = lru_cache(maxsize=128)(_read_budget_file)
     files_cache = []
     results = []
     for b in budgets:
@@ -2652,28 +2677,29 @@ def check_budgets(root, budgets, ignore_paths=None):
             for rel in matched:
                 d = str(PurePosixPath(rel).parent)
                 if d not in picked:
-                    chain = _chain(root, rel, "codex")
+                    chain = _chain(root, rel, "codex", read)
                     if chain and str(PurePosixPath(chain[-1]).parent) == d:
                         picked[d] = chain[-1]
             matched = sorted(picked.values())
         for rel in matched:
-            if b.get("select") == "claude-ondemand" and not _ondemand(
-                    rel, _read_file(_resolve(root, rel)) or ""):
-                continue
+            if b.get("select") == "claude-ondemand":
+                content = read(_resolve(root, rel))
+                if content is not None and not _ondemand(rel, content):
+                    continue
             if b.get("part") == "skill-description":
                 results.append(_skill_description_budget(
-                    root, rel, label, level, max_chars, b.get("note")))
+                    root, rel, label, level, max_chars, b.get("note"), read))
                 continue
-            chain = (_chain(root, rel, combine)
+            chain = (_chain(root, rel, combine, read)
                      if combine in ("ancestors", "codex") else [rel])
             segments = []
             unreadable = None
             for part in chain:
-                text = _read_file(_resolve(root, part))
+                text = read(_resolve(root, part))
                 if text is None:
                     unreadable = part
                     break
-                if text.strip():  # Codex skips empty files
+                if text and (combine != "codex" or text.strip()):
                     segments.append((part, text))
             if unreadable:
                 results.append({"budget": label, "file": rel,
@@ -2695,8 +2721,9 @@ def check_budgets(root, budgets, ignore_paths=None):
             "exit_code": 1 if summary["over"] or summary["unreadable"] else 0}
 
 
-def _skill_description_budget(root, rel, label, level, max_chars, note):
-    text = _read_file(_resolve(root, rel))
+def _skill_description_budget(root, rel, label, level, max_chars, note,
+                              read=_read_budget_file):
+    text = read(_resolve(root, rel))
     row = {"budget": label, "file": rel, "level": level, "note": note,
            "part": "skill-description", "max_chars": max_chars}
     if text is None:
@@ -3128,6 +3155,10 @@ def render_check(result):
             parts.append(f"{n} stale value{'' if n == 1 else 's'}")
         if s.get("restated"):
             parts.append(f"{s['restated']} restated")
+    for key, label in (("vendor_problems", "vendored"), ("budget_problems", "budget")):
+        if s.get(key):
+            count = s[key]
+            parts.append(f"{count} {label} issue{'' if count == 1 else 's'}")
     if s.get("warnings"):
         parts.append(f"{s['warnings']} ambiguous")
     _print(", ".join(parts) + ".")
@@ -3465,16 +3496,20 @@ def render_fleet(result):
            f"({len(result['repos'])} repos)")
     _print("")
     for row in result["repos"]:
-        if row["status"] == "ok":
-            s = row["result"]["summary"]
-            _print(f"  ok        {row['repo']}: {s['facts_checked']} facts "
-                   "in sync")
-        elif row["status"] == "problems":
-            s = row["result"]["summary"]
-            n = s["problems"]
-            _print(f"  PROBLEMS  {row['repo']}: {n} "
-                   f"problem{'' if n == 1 else 's'} in "
-                   f"{s['facts_checked']} facts")
+        if row["status"] in ("ok", "problems"):
+            res = row["result"]
+            s = res["summary"]
+            scope = f"{s['facts_checked']} facts"
+            if "vendored" in res:
+                scope += f", {len(res['vendored']['vendored'])} vendored files"
+            if "budgets" in res:
+                scope += f", {len(res['budgets']['budgets'])} budget checks"
+            if row["status"] == "ok":
+                _print(f"  ok        {row['repo']}: {scope} in sync")
+            else:
+                n = s["problems"]
+                _print(f"  PROBLEMS  {row['repo']}: {n} "
+                       f"problem{'' if n == 1 else 's'} in {scope}")
         else:
             label = {"no_manifest": "skipped", "repo_missing": "MISSING",
                      "config_error": "ERROR"}[row["status"]]
@@ -3894,16 +3929,18 @@ def cmd_budget(args):
         return _fail_config(str(exc))
     root = args.root or (os.path.dirname(os.path.abspath(mpath)) if mpath
                          else ".")
+    if not os.path.isdir(root):
+        return _fail_config(f"budget root is not a directory: {root}")
     budgets = []
     presets = []
     for item in args.preset or []:
-        presets.extend(x.strip() for x in item.split(",") if x.strip())
-    if "all" in presets:
-        presets = list(BUDGET_PRESETS)
-    for name in presets:
-        if name not in BUDGET_PRESETS:
-            return _fail_config(f"--preset: unknown preset {name!r}; one of "
-                                f"{', '.join(sorted(BUDGET_PRESETS))}, all")
+        for token in item.split(","):
+            name = token.strip()
+            if name != "all" and name not in BUDGET_PRESETS:
+                return _fail_config(f"--preset: unknown preset {name!r}; one of "
+                                    f"{', '.join(sorted(BUDGET_PRESETS))}, all")
+            presets.append(name)
+    for name in (BUDGET_PRESETS if "all" in presets else dict.fromkeys(presets)):
         budgets.append(dict(BUDGET_PRESETS[name], name=name))
     declared = (manifest or {}).get("budgets") or []
     budgets.extend(declared)

@@ -309,6 +309,108 @@ class SkillDescriptionTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class BudgetAccountingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = temp.name
+
+    def raw(self, name, data):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+
+    def test_invalid_root_and_unknown_preset_with_all(self):
+        self.assertEqual(run(["budget", "--root", os.path.join(self.root, "absent")])[0], 2)
+        for name in ["all,typo", "", "codex-agents,"]:
+            self.assertEqual(run(["budget", "--root", self.root, "--preset", name])[0], 2)
+
+    def test_repeated_preset_counts_once(self):
+        self.raw("MEMORY.md", b"tiny")
+        code, out = run(["budget", "--root", self.root, "--json",
+                         "--preset", "claude-memory,claude-memory"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(json.loads(out)["budgets"]), 1)
+
+    def test_count_disk_bytes_including_crlf(self):
+        self.raw("MEMORY.md", b"x" * 24999 + b"\r\n")
+        result = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["claude-memory"]])
+        row = result["budgets"][0]
+        self.assertEqual((row["total_bytes"], row["status"]), (25001, "over"))
+
+    def test_blank_lines_count_outside_codex(self):
+        self.raw("MEMORY.md", b"\n" * 201)
+        row = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["claude-memory"]])["budgets"][0]
+        self.assertEqual((row["cut_line"], row["total_lines"]), (201, 201))
+
+    def test_bad_override_blocks_fallback_and_child(self):
+        self.raw("AGENTS.md", b"small")
+        self.raw("AGENTS.override.md", b"\xff")
+        self.raw("client/AGENTS.md", b"child")
+        result = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["codex-agents"]])
+        self.assertEqual(result["exit_code"], 1)
+        self.assertEqual([r["file"] for r in result["budgets"]],
+                         ["AGENTS.override.md", "client/AGENTS.md"])
+        for row in result["budgets"]:
+            self.assertEqual(row["status"], "unreadable")
+            self.assertIn("AGENTS.override.md", row["note"])
+
+    def test_bad_ancestor(self):
+        self.raw("notes.md", b"\xff")
+        self.raw("sub/notes.md", b"fine")
+        result = sc.check_budgets(self.root, [{"file": "sub/notes.md",
+            "combine": "ancestors", "max_bytes": 50}])
+        self.assertEqual(result["summary"]["unreadable"], 1)
+
+    def test_unreadable_scoped_candidate(self):
+        self.raw(".claude/rules/sample.md", b"\xff")
+        result = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["claude-ondemand"]])
+        self.assertEqual(result["summary"]["unreadable"], 1)
+
+    def test_bom_and_indented_separator_in_literal(self):
+        self.raw("SKILL.md", b"\xef\xbb\xbf---\ndescription: |-\n  test\n  ---\n  "
+                 + b"z" * 1536 + b"\n---\n")
+        row = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["skill-description"]])["budgets"][0]
+        self.assertEqual(row["total_chars"], 1545)
+        self.assertEqual(row["status"], "over")
+
+    def test_comments_and_quoted_hash(self):
+        self.raw("SKILL.md", b"---\ndescription: 'Don''t # cut' # note\n"
+                 b"when_to_use: go # comment\n---\n")
+        row = sc.check_budgets(self.root, [sc.BUDGET_PRESETS["skill-description"]])["budgets"][0]
+        self.assertEqual(row["total_chars"], len("Don't # cut go"))
+
+    def test_reuse_read_during_run_only(self):
+        from unittest.mock import patch
+        self.raw("AGENTS.md", b"one")
+        self.raw("client/AGENTS.md", b"two")
+        budgets = [sc.BUDGET_PRESETS["codex-agents"]]
+        with patch.object(sc, "_read_budget_file", wraps=sc._read_budget_file) as read:
+            sc.check_budgets(self.root, budgets)
+            self.assertEqual(read.call_count, 4)  # two candidates per directory
+            self.raw("AGENTS.md", b"y" * 33000)
+            self.assertEqual(sc.check_budgets(self.root, budgets)["exit_code"], 1)
+
+    def test_check_and_fleet_aggregate(self):
+        self.raw(".ssot.yaml", b"budgets:\n  - file: a.md\n    max_bytes: 1\n"
+                 b"  - file: a.md\n    max_lines: 1\n    level: warn\n"
+                 b"vendored:\n  - file: a.md\n    upstream:\n      file: b.md\n")
+        self.raw("a.md", b"a\nb")
+        self.raw("b.md", b"stale")
+        code, out = run(["check", "-f", os.path.join(self.root, ".ssot.yaml"), "--json"])
+        self.assertEqual(code, 1, out)
+        summary = json.loads(out)["summary"]
+        self.assertEqual(summary["problems"], 2)
+        self.assertEqual(summary["fact_problems"], 0)
+        self.assertEqual(summary["vendor_problems"], 1)
+        self.assertEqual(summary["budget_problems"], 1)
+        code, out = run(["fleet", self.root])
+        self.assertEqual(code, 1)
+        self.assertIn("2 problems in 0 facts, 1 vendored", out)
+        self.assertNotIn("all in sync", out)
+
+
 class ValidateTests(unittest.TestCase):
     def test_budgets_only_manifest_is_valid(self):
         m = sc.parse_manifest("budgets:\n  - file: a.md\n    max_lines: 5\n")
