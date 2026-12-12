@@ -822,6 +822,10 @@ jobs:
           strict: true           # optional; fail on ambiguous locators
 ```
 
+The `fetch`, `json` and `strict` inputs accept `true` or `false` (case-insensitive).
+A misspelling stops the step before any check or fetch. `discover` also accepts
+`true` for `warn` and `false` for `off`.
+
 The Action always runs deterministic `check` first and fails on drift or an
 invalid manifest. `discover: warn` then scans for repeated facts and live-drift
 candidates with occurrences outside that manifest, emitting file-and-line

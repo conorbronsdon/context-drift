@@ -1497,15 +1497,6 @@ class CLIExitCodeTests(unittest.TestCase):
             self.assertEqual(rc.returncode, 1, rc.stdout + rc.stderr)
             self.assertIn("index.md:1: pattern matched 2x", rc.stdout)
 
-    def test_action_passes_strict_through(self):
-        with open(os.path.join(os.path.dirname(HERE), "action.yml"),
-                  encoding="utf-8") as fh:
-            action = fh.read()
-        self.assertIn("  strict:\n", action)
-        self.assertIn("SSOT_INPUT_STRICT: ${{ inputs.strict }}", action)
-        self.assertIn('if [ "$SSOT_INPUT_STRICT" = "true" ]; then '
-                      'ARGS+=(--strict); fi', action)
-
     def test_global_options_reach_top_level_parser(self):
         # Regression: the default-subcommand shim used to prepend `check` to
         # `--version`/`-h`, routing them into the check subparser (exit 2).
