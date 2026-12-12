@@ -4256,17 +4256,17 @@ def main(argv=None):
     known = {"check", "validate", "discover", "explain", "fix", "fleet",
              "pointers", "budget", "vendor"}
     global_opts = {"-h", "--help", "--version"}
-    if argv and argv[0] in global_opts:
-        pass
-    elif not argv or (argv[0] not in known and not argv[0].startswith("-")):
-        argv = ["check"] + argv
-    elif argv and argv[0].startswith("-") and \
-            not any(a in known for a in argv):
+    # Only the first token can select a subcommand. Option values such as
+    # --manifest check or --root budget may themselves look like commands.
+    if not argv or argv[0] not in known | global_opts:
         argv = ["check"] + argv
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
         return 2
+    root = getattr(args, "root", None)
+    if root is not None and not os.path.isdir(root):
+        return _fail_config(f"{args.command} root is not a directory: {root!r}")
     return args.func(args)
 
 

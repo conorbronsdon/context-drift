@@ -1411,6 +1411,43 @@ class CLIExitCodeTests(unittest.TestCase):
         return subprocess.run([sys.executable, CLI] + args, cwd=cwd,
                               capture_output=True, text=True, env=env)
 
+    def test_invalid_explicit_roots_are_configuration_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "file.md"), "text")
+            for command in ("discover", "pointers", "fix", "check", "validate",
+                            "budget", "vendor", "explain"):
+                with self.subTest(command=command):
+                    args = [command, "--root", "missing"]
+                    if command == "explain":
+                        args.append("example")
+                    result = self._run(args, tmp)
+                    self.assertEqual(result.returncode, 2, result)
+                    self.assertIn("root is not a directory", result.stderr)
+                    self.assertEqual(result.stdout, "")
+            for value in ("", "file.md"):
+                result = self._run(["discover", "--root", value], tmp)
+                self.assertEqual(result.returncode, 2, result)
+            os.mkdir(os.path.join(tmp, "empty"))
+            self.assertEqual(self._run(["discover", "--root", "empty"], tmp).returncode, 0)
+
+    def test_option_values_named_after_commands_use_default_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(os.path.join(tmp, "budget", "index.md"), "Total: 42")
+            write(os.path.join(tmp, "budget", "copy.md"), "42 episodes")
+            write(os.path.join(tmp, "check"), textwrap.dedent("""\
+                facts:
+                  - name: count
+                    canonical:
+                      file: index.md
+                      pattern: 'Total: ([0-9]+)'
+                    copies:
+                      - file: copy.md
+                        pattern: '([0-9]+) episodes'
+                """))
+            result = self._run(["--root", "budget", "--manifest", "check", "--json"], tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["facts"][0]["status"], "in_sync")
+
     def test_check_exit_codes_and_validate(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(os.path.join(tmp, "index.md"), "Total Episodes: 62\n")
