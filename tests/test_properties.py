@@ -478,11 +478,7 @@ class NormalizerProperties(unittest.TestCase):
                 except ValueError:
                     continue
                 self.assertIsInstance(n, str, ctx)
-                if t != "currency" and not (t == "string" and
-                                            n.endswith("+")):
-                    # Currency is excluded: very small or large amounts come
-                    # back in float exponent form, which does not re-parse
-                    # (report). Generated amounts above stay idempotent.
+                if not (t == "string" and n.endswith("+")):
                     # A string with two trailing '+' loses one per pass.
                     self.assertEqual(sc.normalize_value(n, t), n, ctx)
                 self.assertEqual(sc.values_match(s, s, t), (True, ""), ctx)

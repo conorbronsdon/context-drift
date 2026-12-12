@@ -29,6 +29,8 @@ import re
 import subprocess
 import sys
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
 
 __version__ = "0.3.1"
@@ -637,7 +639,7 @@ def validate_manifest(manifest):
                             "relation: floor", cp, "max_gap_pct")
                     elif not re.fullmatch(r"\d+(?:\.\d*)?|\.\d+",
                                           str(gap)) or \
-                            not 0 < float(gap) < 100:
+                            not 0 < Decimal(str(gap)) < 100:
                         err(f"{name}.copies[{j}]: max_gap_pct must be a "
                             "number between 0 and 100", cp, "max_gap_pct")
     return errors
@@ -748,6 +750,14 @@ def _strip_trailing_plus(value):
     return v[:-1].strip() if v.endswith("+") else v
 
 
+def _decimal_text(number):
+    """Exact plain digits, independent of the decimal arithmetic context."""
+    if not number:
+        return "0"
+    text = format(number, "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def normalize_value(value, ftype):
     """Normalize a captured string for comparison. Raises ValueError if the
     value cannot be interpreted under the declared type."""
@@ -764,8 +774,7 @@ def normalize_value(value, ftype):
         n = re.sub(r"[,_\s]", "", n)
         if not re.fullmatch(r"-?\d+(?:\.\d+)?", n):
             raise ValueError(f"not a currency amount: {value!r}")
-        f = float(n)
-        return str(int(f)) if f == int(f) else repr(f)
+        return _decimal_text(Decimal(n))
     if ftype == "semver":
         s = v.lstrip("vV")
         if not re.fullmatch(r"\d+(?:\.\d+)*(?:\.[0-9xX*]+)?", s):
@@ -782,7 +791,7 @@ def normalize_value(value, ftype):
 
 
 def _as_int(value):
-    n = re.sub(r"[,_\s+]", "", value.strip().lstrip(CURRENCY_SYMBOLS))
+    n = re.sub(r"[,_\s]", "", _strip_trailing_plus(value).lstrip(CURRENCY_SYMBOLS))
     if not re.fullmatch(r"-?\d+", n):
         raise ValueError(f"not an integer for rounding: {value!r}")
     return int(n)
@@ -825,7 +834,7 @@ def _floor_number(value):
     m = re.fullmatch(r"(-?\d+(?:\.\d+)?)([kKmMbB]?)", v)
     if not m:
         raise ValueError(f"not a number: {value!r}")
-    n = float(m.group(1)) * _MAGNITUDE.get(m.group(2).lower(), 1)
+    n = Fraction(Decimal(m.group(1))) * _MAGNITUDE.get(m.group(2).lower(), 1)
     if n < 0:
         raise ValueError(f"floor values must be zero or positive, got "
                          f"{value!r}")
@@ -850,9 +859,13 @@ def compare_floor(canonical, copy, max_gap_pct=None):
     # is not above it is 0, which has no gap, so the gap check needs cn > 0.
     if max_gap_pct is not None and cn > 0:
         gap = (cn - co) / cn * 100
-        if gap > float(max_gap_pct):
+        limit = Fraction(Decimal(str(max_gap_pct)))
+        if gap > limit:
+            display = f"{float(gap):.1f}"
+            if Fraction(display) <= limit:
+                display = f"more than {max_gap_pct}"
             return False, "floor_lagging", (
-                f"floor {copy.strip()!r} is {gap:.1f}% below the canonical "
+                f"floor {copy.strip()!r} is {display}% below the canonical "
                 f"{canonical.strip()!r} (allowed {max_gap_pct}%)")
     return True, None, ""
 
@@ -880,13 +893,28 @@ def parse_json_path(path):
     return segs
 
 
+def _json_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def _json_decimal(text):
+    number = Decimal(text)
+    # Do not expand an arbitrarily large exponent to a string of zeroes.
+    if not number.is_finite() or abs(number.adjusted()) > 10000:
+        raise ValueError("invalid or out-of-range number")
+    return number
+
+
 def _json_scalar(value):
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
-    if isinstance(value, float):
-        return str(int(value)) if value.is_integer() else repr(value)
+    if isinstance(value, (float, Decimal)):
+        return _decimal_text(Decimal(str(value)))
     if isinstance(value, str):
         return value
     return None
@@ -899,8 +927,10 @@ def extract_json(content, path):
         # json.loads rejects a leading UTF-8 byte order mark, which some
         # Windows tools write. Dropping it keeps line numbers unchanged.
         node = json.loads(content[1:] if content.startswith("\ufeff")
-                          else content)
-    except ValueError as exc:
+                          else content, parse_float=_json_decimal,
+                          parse_constant=_json_decimal,
+                          object_pairs_hook=_json_object)
+    except (ValueError, InvalidOperation, RecursionError) as exc:
         return None, None, f"not valid JSON ({exc.__class__.__name__})"
     segs = parse_json_path(path)
     walked = []
@@ -912,9 +942,11 @@ def extract_json(content, path):
             break
         if isinstance(node, dict) and seg in node:
             node = node[seg]
-        elif isinstance(node, list) and re.fullmatch(r"\d+", seg) and \
-                int(seg) < len(node):
-            node = node[int(seg)]
+        elif isinstance(node, list) and re.fullmatch(r"\d+", seg):
+            try:
+                node = node[int(seg)]
+            except (IndexError, ValueError):
+                return None, None, f"json path not found: {path} (at {seg!r})"
         else:
             return None, None, f"json path not found: {path} (at {seg!r})"
         walked.append(seg)
@@ -3658,8 +3690,8 @@ def format_like(canonical, copy, ftype):
     symbol = body[:1] if body[:1] in CURRENCY_SYMBOLS else ""
     whole, _, frac = norm.partition(".")
     m = re.search(r"\.(\d+)$", body)
-    if m and not frac:
-        frac = "0" * len(m.group(1))
+    if m:
+        frac = frac.ljust(len(m.group(1)), "0")
     text = (_group_thousands(whole, sep) if sep else whole)
     return symbol + text + ("." + frac if frac else "") + plus
 
