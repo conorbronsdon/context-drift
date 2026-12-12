@@ -132,6 +132,11 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["file"],
+      "if": {
+        "required": ["upstream"],
+        "properties": {"upstream": {"required": ["sha256"]}}
+      },
+      "then": {"required": ["sha256"]},
       "anyOf": [
         {
           "required": ["upstream"]
@@ -155,6 +160,11 @@
           "properties": {
             "file": {
               "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "description": "Pin an intentionally adapted source independently. Requires a local sha256."
             },
             "repo": {
               "type": "string",

@@ -694,7 +694,7 @@ vendored:
 
 | Status | Meaning |
 |--------|---------|
-| `in_sync` | Matches upstream (and its pin) |
+| `in_sync` | Matches upstream and any local pin, or both reviewed adaptation pins |
 | `stale` | Upstream changed since the copy was taken |
 | `edited` | The copy no longer matches its pin: someone edited it locally |
 | `missing` | The local copy is gone |
@@ -707,6 +707,31 @@ as for [cross-repo copies](#cross-repo-copies-never-edited---fetch-is-the-one-wr
 Upstream can also be a file in the same repo: omit `repo`. Line endings are
 normalized before comparing and hashing, so a CRLF checkout on Windows is not
 drift. `vendor` never edits a copy.
+
+### Track an adapted copy
+
+When a local skill intentionally differs from its source, add a second pin
+under `upstream`. Run `vendor --print-sha` to see both hashes. Review the
+differences before recording the two values.
+
+```yaml
+vendored:
+  - name: compact-guide
+    file: skills/guide/SKILL.md
+    sha256: "<64 hex digits for the local text>"
+    upstream:
+      file: guides/full.md
+      sha256: "<64 hex digits for the reviewed source>"
+    note: "The bundled guide omits the interactive setup."
+```
+
+Both hashes must match their respective files. An upstream change is
+`stale`, a local change is `edited`, and a change on both sides is
+`edited` with both changes named. JSON exposes `local_changed` and
+`upstream_changed` for readable pairs. Missing sources still fail.
+`--diff` compares the two current files, including intentional differences.
+Use Git history to review each side since the last pin. Omit the upstream
+hash for copies that must stay identical.
 
 ## Skill wrapper
 

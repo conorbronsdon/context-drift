@@ -363,6 +363,30 @@ class VendorTests(unittest.TestCase):
         code, out = run(["vendor", "-f", self.manifest(*extra), "--json"])
         return code, json.loads(out)["vendored"][0]
 
+    def test_adaptation_pins_both_sides_even_if_they_converge(self):
+        local, upstream = "compact", "full"
+        extra = (f"      sha256: {sc._sha(upstream).upper()}\n"
+                 f"    sha256: {sc._sha(local)}\n")
+        for left, right, status in [
+                (local, upstream, "in_sync"), (local, local, "stale"),
+                (upstream, upstream, "edited"), ("other", "new", "edited")]:
+            with self.subTest(left=left, right=right):
+                write(os.path.join(self.root, "skills", "SKILL.md"), left)
+                write(os.path.join(self.up, "SKILL.md"), right)
+                code, row = self.vendor(extra)
+                self.assertEqual((code, row["status"]), (int(status != "in_sync"), status))
+                self.assertEqual(row["local_changed"], left != local)
+                self.assertEqual(row["upstream_changed"], right != upstream)
+        os.remove(os.path.join(self.up, "SKILL.md"))
+        code, row = self.vendor(extra)
+        self.assertEqual((code, row["status"]), (1, "unverified"))
+
+    def test_adaptation_rejects_invalid_or_unpaired_pins(self):
+        for pin, local in [("xyz", {"sha256": "a" * 64}), ("b" * 64, {})]:
+            errors = sc.validate_vendored([dict(local, file="a", upstream={
+                "file": "b", "sha256": pin})])
+            self.assertTrue(errors)
+
     def test_in_sync(self):
         write(os.path.join(self.root, "skills", "SKILL.md"),
               "# Skill\nv2 rules\n")
