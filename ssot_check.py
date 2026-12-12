@@ -1610,7 +1610,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
                 counts["freshness_stale"] += 1
 
         fact_status = "in_sync"
-        for cp in fact.get("copies") or []:
+        for index, cp in enumerate(fact.get("copies") or []):
             escaped = []
             concretes = ([cp["file"]] if cp.get("repo") else
                          _expand_copy_files(root, cp["file"], ignore_paths,
@@ -1630,6 +1630,9 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
                     allowed.add(copy_rel)
                 res = _check_one_copy(root, concrete, cp, cval, ftype,
                                       monotonic, siblings, repos)
+                # Preserve the declaration across glob expansion. One document
+                # can carry several copies of the same fact with different rules.
+                res["locator_index"] = index
                 fr["copies"].append(res)
                 if res.get("warning"):
                     counts["warnings"] += 1
@@ -3669,10 +3672,12 @@ def _read_raw(path):
         return None
 
 
-def plan_fixes(root, manifest, result):
+def plan_fixes(root, manifest, result, snapshots=None):
     """Return (edits, refusals). edits: {relpath: [(start, end, old, new,
     fact)]}; refusals: [(fact, file, reason)] for drift fix will not touch."""
-    ignore_paths = manifest.get("ignore_paths") or []
+    if snapshots is None:
+        snapshots = {}
+    patterns, protected = {}, {}
     by_name = {f["name"]: f for f in result["facts"]}
     edits, refusals = {}, []
     for fact in manifest.get("facts") or []:
@@ -3681,74 +3686,97 @@ def plan_fixes(root, manifest, result):
             continue
         ftype = fact.get("type", "string")
         cval = fr["canonical"].get("value")
-        drifted = {c["file"]: c for c in fr["copies"]
-                   if c["status"] == "drifted"}
-        if not drifted:
-            continue
-        for cp in fact.get("copies") or []:
-            files = ([cp["file"]] if cp.get("repo") else
-                     _expand_copy_files(root, cp["file"], ignore_paths))
-            for rel in files:
-                res = drifted.get(f"{cp['repo']}:{rel}" if cp.get("repo")
-                                  else rel)
-                if res is None:
-                    continue
-                name, where = fact["name"], res["file"]
-                reason = None
-                if res.get("cross_repo"):
-                    reason = "in another repo; fix it there"
-                elif cp.get("relation") == "floor":
-                    reason = "a floor is written by a person; pick the " \
-                             "round number by hand"
-                elif cp.get("rounding"):
-                    reason = "a rounded copy is written by its own script"
-                elif cp.get("json") is not None:
-                    reason = "JSON copies are not rewritten"
-                elif res.get("direction") == "canonical_suspect":
-                    reason = "canonical suspect: the copy is higher, so " \
-                             "the canonical may be the stale side"
-                elif ftype not in FIXABLE_TYPES:
-                    reason = f"type {ftype} is not rewritten"
-                elif cval is None:
-                    reason = "no canonical value"
-                elif not _inside(os.path.realpath(_resolve(root, rel)),
-                                 os.path.realpath(root)):
-                    # A literal copy path can be a symlink out of the repo;
-                    # writing through it would edit a file fix must not touch.
-                    reason = "resolves outside the repo (symlink); not " \
-                             "rewritten"
-                if reason:
-                    refusals.append((name, where, reason))
-                    continue
-                content = _read_raw(_resolve(root, rel))
-                if content is None:
-                    refusals.append((name, where, "unreadable"))
-                    continue
-                old, _, count, start, end = _extract_details(content,
-                                                             cp["pattern"])
-                if old is None:
-                    refusals.append((name, where, "pattern no longer "
-                                     "matches"))
-                    continue
-                if count > 1:
-                    refusals.append((name, where, f"pattern matches "
-                                     f"{count}x; fix by hand or tighten it"))
-                    continue
-                new = format_like(cval, old, ftype)
-                ok = new is not None and values_match(cval, new, ftype)[0]
-                if not ok:
-                    refusals.append((name, where, "could not write the "
-                                     "canonical in the copy's format"))
-                    continue
-                edits.setdefault(rel, []).append((start, end, old, new,
-                                                  name))
+        canon = fr["canonical"]
+        if canon.get("source") == "local" and cval is not None:
+            protected.setdefault(canon["file"], []).append((fact["canonical"], cval))
+        for res in fr["copies"]:
+            if res["status"] not in ("drifted", "in_sync"):
+                continue
+            cp = fact["copies"][res["locator_index"]]
+            name, rel = fact["name"], res["file"]
+            if res["status"] == "in_sync":
+                if not res.get("cross_repo"):
+                    protected.setdefault(rel, []).append((cp, res["value"]))
+                continue
+            reason = None
+            if res.get("cross_repo"):
+                reason = "in another repo; fix it there"
+            elif fr["canonical"].get("warning"):
+                reason = "ambiguous canonical pattern"
+            elif cp.get("relation") == "floor":
+                reason = "a floor is written by a person; pick the " \
+                         "round number by hand"
+            elif cp.get("rounding"):
+                reason = "a rounded copy is written by its own script"
+            elif cp.get("json") is not None:
+                reason = "JSON copies are not rewritten"
+            elif res.get("direction") == "canonical_suspect":
+                reason = "canonical suspect: the copy is higher, so " \
+                         "the canonical may be the stale side"
+            elif ftype not in FIXABLE_TYPES:
+                reason = f"type {ftype} is not rewritten"
+            elif cval is None:
+                reason = "no canonical value"
+            elif not _inside(os.path.realpath(_resolve(root, rel)),
+                             os.path.realpath(root)):
+                # A literal copy path can be a symlink out of the repo;
+                # writing through it would edit a file fix must not touch.
+                reason = "resolves outside the repo (symlink); not " \
+                         "rewritten"
+            if reason:
+                refusals.append((name, rel, reason))
+                continue
+            if rel not in snapshots:
+                snapshots[rel] = _read_raw(_resolve(root, rel))
+            content = snapshots[rel]
+            if content is None:
+                refusals.append((name, rel, "unreadable"))
+                continue
+            old, _, count, start, end = _extract_details(content,
+                                                         cp["pattern"])
+            if old is None:
+                refusals.append((name, rel, "pattern no longer "
+                                 "matches"))
+                continue
+            if count > 1:
+                refusals.append((name, rel, f"pattern matches "
+                                 f"{count}x; fix by hand or tighten it"))
+                continue
+            if old != res["value"]:
+                refusals.append((name, rel, "copy changed since check"))
+                continue
+            new = format_like(cval, old, ftype)
+            ok = new is not None and values_match(cval, new, ftype)[0]
+            if not ok:
+                refusals.append((name, rel, "could not write the "
+                                 "canonical in the copy's format"))
+                continue
+            edits.setdefault(rel, []).append((start, end, old, new,
+                                              name))
+            patterns.setdefault(rel, []).append((cp["pattern"], new))
     # Two facts editing overlapping text in one file cannot both be right.
     for rel, items in list(edits.items()):
         items.sort()
+        reason = None
         if any(a[1] > b[0] for a, b in zip(items, items[1:])):
-            for item in items:
-                refusals.append((item[4], rel, "overlaps another fact's "
-                                 "edit in the same file"))
+            reason = "overlaps another fact's edit in the same file"
+        else:
+            # A replacement can invalidate its own locator (e.g. a wider
+            # number) or change the surrounding text another locator needs.
+            preview = apply_edits(snapshots[rel], items)
+            for pattern, expected in patterns[rel]:
+                value, _, count = extract(preview, pattern)
+                if count != 1 or value != expected:
+                    reason = "replacement would invalidate a copy pattern"
+                    break
+            normalized = preview.replace("\r\n", "\n").replace("\r", "\n")
+            for locator, expected in protected.get(rel, []):
+                value, _, count, _ = extract_locator(normalized, locator)
+                if value != expected or count != 1:
+                    reason = "edit would disturb a canonical or in-sync locator"
+                    break
+        if reason:
+            refusals.extend((item[4], rel, reason) for item in items)
             del edits[rel]
     return edits, refusals
 
@@ -3774,18 +3802,26 @@ def cmd_fix(args):
         return _fail_config(str(exc))
     result = check(root, manifest, repo_overrides=overrides,
                    manifest_path=args.manifest)
-    edits, refusals = plan_fixes(root, manifest, result)
-    import difflib
+    snapshots = {}
+    edits, refusals = plan_fixes(root, manifest, result, snapshots)
     for rel in sorted(edits):
-        before = _read_raw(_resolve(root, rel))
+        before = snapshots[rel]
         after = apply_edits(before, edits[rel])
-        sys.stdout.writelines(difflib.unified_diff(
-            before.splitlines(True), after.splitlines(True),
-            fromfile=f"a/{rel}", tofile=f"b/{rel}"))
+        _, _, diff = _diff_summary(before, after, f"a/{rel}", f"b/{rel}")
+        for line in diff:
+            _print(line)
         if args.write:
-            with open(_resolve(root, rel), "w", encoding="utf-8",
-                      newline="") as fh:
-                fh.write(after)
+            try:
+                with open(_resolve(root, rel), "r+", encoding="utf-8",
+                          newline="") as fh:
+                    if fh.read() != before:
+                        raise ValueError("file changed after planning")
+                    fh.seek(0)
+                    fh.write(after)
+                    fh.truncate()
+            except (OSError, ValueError) as exc:
+                for item in edits.pop(rel):
+                    refusals.append((item[4], rel, f"write failed: {exc}"))
     n = sum(len(v) for v in edits.values())
     if refusals:
         _print("")
@@ -3804,14 +3840,14 @@ def cmd_fix(args):
         return 1
     after = check(root, manifest, repo_overrides=overrides,
                   manifest_path=args.manifest)
-    still, _ = plan_fixes(root, manifest, after)
     fixed_files = set(edits)
     remaining = [c for f in after["facts"] for c in f["copies"]
-                 if c["status"] == "drifted" and c["file"] in fixed_files]
+                 if c["status"] == "drifted" or
+                 (c["file"] in fixed_files and c["status"] != "in_sync")]
     _print(f"Rewrote {n} cop{'y' if n == 1 else 'ies'} in {len(edits)} "
            f"file{'' if len(edits) == 1 else 's'}; re-check: "
-           + ("all rewritten copies in sync." if not remaining and not still
-              else f"{len(remaining)} still drifted."))
+           + ("all rewritten copies in sync." if not remaining
+              else f"{len(remaining)} copies still unresolved."))
     return 1 if (remaining or refusals) else 0
 
 

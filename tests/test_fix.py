@@ -165,6 +165,53 @@ class FixTests(unittest.TestCase):
         self.assert_refused(BASE, "matches 2x",
                             kit="Join 1,100 readers\nor 1,100 readers\n")
 
+    def test_each_same_file_locator_keeps_its_monotonic_direction(self):
+        header, first = BASE.replace("type: integer", "type: integer\n        monotonic: true").split("          - file:")
+        readers = "          - file:" + first
+        people = "          - file: k*.md\n            pattern: '([0-9,]+) people'\n"
+        for order in (readers + people, people + readers):
+            self.setup_repo(manifest=header + order, kit="1,300 readers and 1,100 people")
+            code, out = self.run_fix("--write")
+            self.assertEqual(code, 1, out)
+            self.assertIn("canonical suspect", out)
+            self.assertEqual(self.kit(), "1,300 readers and 1,268 people")
+            self.assertIn(r"\ No newline at end of file", out)
+
+    def test_same_file_unchanged_locator_is_not_an_edit(self):
+        m = BASE + "          - file: kit.md\n            pattern: '([0-9,]+) people'\n"
+        self.setup_repo(manifest=m, kit="1268 readers and 1,100 people")
+        code, out = self.run_fix("--write")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Rewrote 1 copy", out)
+        self.assertEqual(self.kit(), "1268 readers and 1,268 people")
+
+    def test_refuses_ambiguous_canonical(self):
+        self.assert_refused(BASE, "ambiguous canonical",
+                            owner="Subscribers: 500\nSubscribers: 1,268\n")
+
+    def test_refuses_replacement_that_would_break_its_pattern(self):
+        self.assert_refused(BASE.replace("([\\d,]+) readers", "([0-9]{2}) readers"),
+                            "invalidate a copy pattern", kit="55 readers\n", owner="Subscribers: 500\n")
+
+    def test_refuses_edit_that_invalidates_another_locator(self):
+        m = BASE + "          - file: kit.md\n            pattern: '1,100 readers and ([0-9,]+) people'\n"
+        self.assert_refused(m, "disturb", kit="1,100 readers and 1,268 people")
+
+    def test_changed_file_is_not_overwritten(self):
+        self.setup_repo()
+        plan = sc.plan_fixes
+
+        def plan_then_change(*args, **kwargs):
+            edits = plan(*args, **kwargs)
+            write(os.path.join(self.root, "kit.md"), "Updated elsewhere. 1,100 readers\n")
+            return edits
+
+        with unittest.mock.patch.object(sc, "plan_fixes", plan_then_change):
+            code, out = self.run_fix("--write")
+        self.assertEqual(code, 1, out)
+        self.assertIn("changed after planning", out)
+        self.assertEqual(self.kit(), "Updated elsewhere. 1,100 readers\n")
+
     def test_refuses_dates(self):
         m = textwrap.dedent("""\
             facts:
