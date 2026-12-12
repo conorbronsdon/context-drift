@@ -1,7 +1,7 @@
 ---
 name: context-drift
 license: MIT
-description: Audit copied facts, stale vendored skills, agent instructions past a runtime's load limit, missing SSOT pointers, and disconnected setup guides. Use for documentation drift, MEMORY.md/AGENTS.md size, copied skills, cross-repo ownership, or an SSOT manifest.
+description: Audit documentation drift, stale copied skills, missing SSOT pointers and disconnected setup guides. Use for an SSOT manifest, cross-repo ownership, copied facts or MEMORY.md, AGENTS.md and CLAUDE.md load limits.
 ---
 
 # Context Drift

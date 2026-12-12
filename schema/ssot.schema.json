@@ -5,9 +5,9 @@
   "description": "Single-source-of-truth manifest: one canonical location per fact plus every hand-copied instance. The context-drift CLI re-implements these checks in stdlib (validate subcommand); this schema is for editors and CI YAML-linting.",
   "type": "object",
   "anyOf": [
-    { "required": ["facts"] },
-    { "required": ["budgets"] },
-    { "required": ["vendored"] }
+    { "required": ["facts"], "properties": {"facts": {"minItems": 1}} },
+    { "required": ["budgets"], "properties": {"budgets": {"minItems": 1}} },
+    { "required": ["vendored"], "properties": {"vendored": {"minItems": 1}} }
   ],
   "additionalProperties": false,
   "properties": {
@@ -48,7 +48,6 @@
     },
     "facts": {
       "type": "array",
-      "minItems": 1,
       "items": { "$ref": "#/definitions/fact" }
     }
   },
@@ -151,6 +150,7 @@
         },
         "file": {
           "type": "string",
+          "pattern": "\\S",
           "description": "The local copy."
         },
         "upstream": {
@@ -159,7 +159,8 @@
           "required": ["file"],
           "properties": {
             "file": {
-              "type": "string"
+              "type": "string",
+              "pattern": "\\S"
             },
             "sha256": {
               "type": "string",
@@ -179,6 +180,7 @@
         },
         "local_section": {
           "type": "string",
+          "pattern": "\\S",
           "description": "Marker; the copy's text from here on is local and not compared."
         },
         "note": {

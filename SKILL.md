@@ -1,6 +1,6 @@
 ---
 name: context-drift
-description: Audit documentation and agent instruction files for copied-fact drift, stale vendored skills, content past a runtime's load limit, missing SSOT pointers, and disconnected setup guides. Use for stale facts, MEMORY.md/AGENTS.md/CLAUDE.md size, copied skills, orphaned handoffs, unclear ownership, or an SSOT manifest.
+description: Audit documentation drift, stale copied skills, missing SSOT pointers and disconnected setup guides. Use for an SSOT manifest, cross-repo ownership, copied facts or MEMORY.md, AGENTS.md and CLAUDE.md load limits.
 argument-hint: "[discover|check|explain <fact>|pointers|budget|vendor]"
 ---
 
@@ -35,9 +35,11 @@ the user's task when no mode was supplied.
   trigger phrases. Over a `warn` budget is advisory; say so rather than
   treating it as a failure.
 - **vendor**: compare copied-in files (skills, prompts, configs) with their
-  upstream, using the manifest's `vendored:` list. `stale` means upstream moved:
-  propose re-syncing. `edited` means the copy was changed locally: ask whether
-  the change belongs upstream or under a `local_section` before overwriting it.
+  upstream, using the manifest's `vendored:` list. Without a pin, `stale`
+  establishes a difference only. Check history before attributing the change.
+  With two pins, review each side against its own baseline and preserve
+  deliberate adaptations. Check `local_changed` even when the upstream is
+  unavailable. Never use `--print-sha` alone to decide that a check passed.
 
 The CLI performs deterministic extraction and comparison. It does not check
 whether a reader can find a setup guide, whether a linked service works, or

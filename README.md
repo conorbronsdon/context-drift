@@ -704,13 +704,19 @@ vendored:
 | Status | Meaning |
 |--------|---------|
 | `in_sync` | Matches upstream and any local pin, or both reviewed adaptation pins |
-| `stale` | Upstream changed since the copy was taken |
+| `stale` | Upstream differs from the reviewed baseline, or the two files differ with no pin to identify which side changed |
 | `edited` | The copy no longer matches its pin: someone edited it locally |
-| `missing` | The local copy is gone |
+| `missing` | The local copy is absent or unreadable |
 | `unverified` | The upstream repo or file could not be read |
 
-Every status but `in_sync` exits `1`. `--diff` prints the difference,
-`--print-sha` prints each copy's current hash for the pin, and `--fetch`
+A normal comparison exits `1` for any status other than `in_sync`. Use
+`--diff` to inspect differences, including a missing final newline. JSON
+includes expected hashes alongside current hashes. If upstream is unavailable,
+the result stays `unverified` and `local_changed` still reports a local pin mismatch.
+
+`--print-sha` is an inventory operation. It exits 0 after a valid scan and
+prints a dash for unavailable hashes. Run `vendor` without that flag in CI.
+`--fetch`
 compares against the upstream's remote-tracking ref instead of its working tree,
 as for [cross-repo copies](#cross-repo-copies-never-edited---fetch-is-the-one-write).
 Upstream can also be a file in the same repo: omit `repo`. Line endings are

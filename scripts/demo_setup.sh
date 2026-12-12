@@ -28,13 +28,16 @@ printf '%s' "$skill" > app/.claude/skills/writing/SKILL.md
 printf '%s' "$skill" > team-skills/writing/SKILL.md
 printf -- "- Never use 'leverage' as a verb\n" >> team-skills/writing/SKILL.md
 
-cat > app/.ssot.yaml <<'YAML'
+# Record the local baseline so the audit can attribute the changed side.
+pin=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < app/.claude/skills/writing/SKILL.md)
+cat > app/.ssot.yaml <<YAML
 repos:
   team-skills:
     path: ../team-skills
 vendored:
   - name: writing-skill
     file: .claude/skills/writing/SKILL.md
+    sha256: "$pin"
     upstream:
       repo: team-skills
       file: writing/SKILL.md
