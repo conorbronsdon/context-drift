@@ -59,7 +59,8 @@ runs:
         # Validate inputs before the check runs, so a typo fails immediately
         # instead of after a full audit. Normalize case and the boolean-ish
         # spellings a workflow's YAML may hand us for an unquoted `off`.
-        DISCOVER="${SSOT_INPUT_DISCOVER,,}"
+        shopt -s nocasematch
+        DISCOVER="$SSOT_INPUT_DISCOVER"
         case "$DISCOVER" in
           ""|off|false) DISCOVER=off ;;
           warn|true)    DISCOVER=warn ;;
@@ -71,10 +72,20 @@ runs:
 
         ARGS=(check --manifest "$SSOT_INPUT_MANIFEST")
         if [ -n "$SSOT_INPUT_ROOT" ]; then ARGS+=(--root "$SSOT_INPUT_ROOT"); fi
-        if [ "$SSOT_INPUT_FETCH" = "true" ]; then ARGS+=(--fetch); fi
-        if [ "$SSOT_INPUT_JSON" = "true" ]; then ARGS+=(--json); fi
-        if [ "$SSOT_INPUT_STRICT" = "true" ]; then ARGS+=(--strict); fi
-        echo "Running: python3 ssot_check.py ${ARGS[*]}"
+        add_boolean_flag() {
+          case "$2" in
+            true) ARGS+=("--$1") ;;
+            false) ;;
+            *)
+              echo "Invalid $1 input: expected 'true' or 'false'." >&2
+              exit 2
+              ;;
+          esac
+        }
+        add_boolean_flag fetch "$SSOT_INPUT_FETCH"
+        add_boolean_flag json "$SSOT_INPUT_JSON"
+        add_boolean_flag strict "$SSOT_INPUT_STRICT"
+        echo "Running: python3 ssot_check.py ${ARGS[*]}" >&2
         python3 "$CLI" "${ARGS[@]}"
         # ssot_check.py exits 1 on drift and 2 on manifest error; either fails
         # the step (and the build) because bash propagates the exit code.
