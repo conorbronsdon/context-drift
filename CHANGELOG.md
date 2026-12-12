@@ -36,6 +36,10 @@ All notable changes to ssot-check are documented here. The format follows
 
 ### Changed
 
+- Fetch each sibling once per manifest and compare all of its files at one
+  resolved commit. Reports include the short commit ID. Local checks share
+  checkout metadata while still reading the working files.
+
 - **Renamed to context-drift** (repository, plugin, skill, GitHub Action
   display name and docs). Compatible by design: `ssot_check.py`, the
   `.ssot.yaml` manifest, the `SSOT_*` environment variables, the CLI's output

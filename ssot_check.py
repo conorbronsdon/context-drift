@@ -1141,17 +1141,13 @@ def _only_filtered_changes(entries, repo_root):
     return len(values) == len(paths) and all(v in drivers for v in values)
 
 
-def _working_tree_source(abspath):
+def _working_tree_source(repo_root):
     """Describe the exact sibling checkout used for a local cross-repo read.
 
     Cross-repo checks deliberately read the working tree unless ``--fetch`` is
     requested. Make that choice auditable: a parked feature branch or dirty
     checkout must never be presented as an unlabeled statement about the repo.
     """
-    repo_root = _sibling_repo_root(abspath)
-    if not repo_root:
-        return "local (not a git repo)"
-
     branch_out = _git(["symbolic-ref", "--quiet", "--short", "HEAD"],
                       repo_root)
     branch = branch_out.strip() if branch_out and branch_out.strip() \
@@ -1184,43 +1180,63 @@ def _working_tree_source(abspath):
     return f"local {branch} ({sha}{warning})"
 
 
-def _read_cross_repo(abspath, fetch):
-    """Read a sibling file. Never modifies its working tree, index, or HEAD.
-
-    Default (fetch=False): read the sibling's working tree as it is on disk.
-    Nothing in the sibling repo is touched at all.
-
-    With fetch=True: run `git fetch` in the sibling, then read the file out of
-    its remote-tracking ref via `git show`. Be precise about what that costs —
-    `git fetch` makes a network call and updates that repo's remote-tracking
-    refs, FETCH_HEAD, and object store. It does not pull, rebase, merge, or
-    move the working tree, index, HEAD, or any local branch. That is the whole
-    of this tool's write surface, and it is opt-in.
-
-    Either way, if the value can't be established the fact is reported
-    UNVERIFIED rather than guessed.
-    """
-    if not fetch:
-        return _read_file(abspath), _working_tree_source(abspath)
-    repo_root = _sibling_repo_root(abspath)
-    if not repo_root:
-        return _read_file(abspath), "local (not a git repo)"
+def _remote_snapshot(repo_root):
+    """Fetch once and pin all reads in this manifest to the same commit."""
     # A failed fetch (offline, auth, no remote) leaves whatever was already on
     # disk. Track it so a stale mirror can't be labelled as freshly fetched.
     fetched = _git(["fetch", "--quiet"], repo_root) is not None
     ref = _remote_tracking_ref(repo_root)
     if not ref:
         return None, "unverified (sibling has no remote-tracking ref)"
-    if _git(["rev-parse", "--verify", "--quiet", ref], repo_root) is None:
+    revision = _git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                    repo_root)
+    if not revision or not revision.strip():
         return None, f"unverified ({ref} not present locally)"
-    rel = os.path.relpath(abspath, repo_root).replace(os.sep, "/")
-    content = _git(["show", f"{ref}:{rel}"], repo_root)
-    if content is None:
-        return None, f"unverified (could not read {ref}:{rel})"
-    tip = _git(["log", "-1", "--format=%cs", ref], repo_root)
+    commit = revision.strip()
+    tip = _git(["log", "-1", "--format=%cs", commit], repo_root)
     asof = f" @ {tip.strip()}" if tip and tip.strip() else ""
     stale = "" if fetched else " (fetch failed; local mirror may be stale)"
-    return content, f"remote {ref}{asof}{stale}"
+    return commit, f"remote {ref}{asof} ({commit[:12]}){stale}"
+
+
+class _SiblingReader:
+    """Scope Git metadata to one manifest check. No cross-run cache.
+
+    Working-tree reads remain live. With --fetch, update only tracking refs
+    and FETCH_HEAD, then read blobs by immutable SHA even if the branch moves.
+    """
+
+    def __init__(self, fetch):
+        self.fetch = fetch
+        self.roots = {}
+        self.snapshots = {}
+
+    def read(self, abspath):
+        directory = abspath if os.path.isdir(abspath) else os.path.dirname(abspath)
+        if directory not in self.roots:
+            self.roots[directory] = _sibling_repo_root(abspath)
+        root = self.roots[directory]
+        if not root:
+            return _read_file(abspath), "local (not a git repo)"
+        if root not in self.snapshots:
+            self.snapshots[root] = (_remote_snapshot(root) if self.fetch else
+                                    (None, _working_tree_source(root)))
+        commit, source = self.snapshots[root]
+        if not self.fetch:
+            return _read_file(abspath), source
+        if commit is None:
+            return None, source
+        rel = os.path.relpath(abspath, root).replace(os.sep, "/")
+        content = _git(["show", f"{commit}:{rel}"], root)
+        if content is None:
+            return None, f"unverified (could not read {rel} from {source})"
+        # Git path metadata supports surrogate escapes. File text, like a
+        # local _read_file read, must be valid UTF-8 before hashing.
+        try:
+            content.encode("utf-8")
+        except UnicodeEncodeError:
+            return None, f"unverified (invalid UTF-8 in {rel} from {source})"
+        return content, source
 
 
 # --------------------------------------------------------------------------- #
@@ -1474,6 +1490,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
     """Run a full check. Returns a result dict (also drives --json)."""
     ignore_paths = manifest.get("ignore_paths") or []
     repos = resolve_repos(root, manifest, repo_overrides, env)
+    siblings = _SiblingReader(fetch)
     skip_marker = manifest.get("guard_skip_marker")
     manifest_rel = None
     if manifest_path:
@@ -1542,7 +1559,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
             fact_results.append(fr)
             continue
         if cross_canon:
-            ccontent, csrc = _read_cross_repo(cabs, fetch)
+            ccontent, csrc = siblings.read(cabs)
         else:
             ccontent, csrc = _read_file(cabs), "local"
         fr["canonical"]["source"] = csrc
@@ -1596,7 +1613,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
                 if copy_rel:
                     allowed.add(copy_rel)
                 res = _check_one_copy(root, concrete, cp, cval, ftype,
-                                      monotonic, fetch, repos)
+                                      monotonic, siblings, repos)
                 fr["copies"].append(res)
                 if res.get("warning"):
                     counts["warnings"] += 1
@@ -1629,7 +1646,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
     if manifest.get("vendored"):
         extra["vendored"] = check_vendored(root, manifest, fetch=fetch,
                                            repo_overrides=repo_overrides,
-                                           env=env)
+                                           env=env, siblings=siblings)
     if manifest.get("budgets"):
         extra["budgets"] = check_budgets(root, manifest["budgets"],
                                          ignore_paths)
@@ -1653,7 +1670,7 @@ def check(root, manifest, fetch=False, today=None, repo_overrides=None,
     }
 
 
-def _check_one_copy(root, relpath, cp, cval, ftype, monotonic, fetch,
+def _check_one_copy(root, relpath, cp, cval, ftype, monotonic, siblings,
                     repos=None):
     cabs, display, cross, rerr = _locate(root, relpath, cp.get("repo"),
                                          repos)
@@ -1663,7 +1680,7 @@ def _check_one_copy(root, relpath, cp, cval, ftype, monotonic, fetch,
         res["note"] = rerr
         return res
     if cross:
-        content, src = _read_cross_repo(cabs, fetch)
+        content, src = siblings.read(cabs)
         res["source"] = src
         if content is None:
             res["status"] = "unverified"
@@ -2850,7 +2867,9 @@ def _diff_summary(old, new, old_label, new_label):
 
 
 def check_vendored(root, manifest, fetch=False, repo_overrides=None,
-                   env=None):
+                   env=None, siblings=None):
+    if siblings is None:
+        siblings = _SiblingReader(fetch)
     repos = resolve_repos(root, manifest, repo_overrides, env)
     results = []
     for i, v in enumerate(manifest.get("vendored") or []):
@@ -2874,8 +2893,7 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
             if err:
                 row["source"] = f"unverified ({err})"
             elif cross:
-                upstream_text, row["source"] = _read_cross_repo(abspath,
-                                                                fetch)
+                upstream_text, row["source"] = siblings.read(abspath)
             else:
                 upstream_text = _read_file(abspath)
                 row["source"] = "local"
