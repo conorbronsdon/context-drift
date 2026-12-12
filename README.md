@@ -150,8 +150,13 @@ build. `discover` itself exits `2` on a configuration error.
 
 Exit codes (`check`): `0` in sync · `1` drift, canonical moved, stale entry,
 unverified copy, stale-past-freshness canonical, repo not found, stale value,
-or restated value, and under `--strict` an ambiguous locator · `2` manifest
+restated value, stale or unverifiable vendored file, hard budget violation,
+unreadable budget input, and under `--strict` an ambiguous locator · `2` manifest
 missing, unparseable, or schema-invalid, or a malformed `--repo`.
+
+In `check --json`, `summary.problems` totals `fact_problems`, `vendor_problems`
+and `budget_problems`. Advisory size warnings are excluded. Fleet reports
+use the same total for each repository.
 
 Exit codes (`discover`): `0` always, including when candidates are reported ·
 `2` an explicitly passed `--manifest` that is missing, unparseable, or
@@ -631,7 +636,7 @@ Each preset quotes its runtime's documentation (checked 2026-12-05):
 they are reported and exit `0`. Details the simulation follows:
 
 - **Units.** "25KB" is read as 25,000 bytes, the stricter reading. Bytes are
-  UTF-8 bytes; the on-demand and skill-description limits count characters.
+  UTF-8 bytes on disk including CRLF. The on-demand and skill-description limits count characters.
 - **Claude on-demand files.** The root `CLAUDE.md` and unscoped root rules load
   at launch and are not under the 40,000-character cap; everything the preset
   checks loads when Claude touches a file in that directory. Files pulled in
@@ -639,7 +644,8 @@ they are reported and exit `0`. Details the simulation follows:
   larger (150,000–200,000 characters by model), so 40,000 is the conservative
   setting.
 - **Codex.** In each directory Codex uses `AGENTS.override.md` if it is
-  non-empty, otherwise `AGENTS.md`, and skips empty files. It also loads a
+  non-empty, otherwise `AGENTS.md`, and skips blank files. An unreadable
+  override marks each affected chain unreadable. It also loads a
   global `~/.codex/AGENTS.md` (or override) first, which a repo scan cannot
   see: leave headroom if you use one. Custom `project_doc_fallback_filenames`
   are not modeled; declare a budget for them.
