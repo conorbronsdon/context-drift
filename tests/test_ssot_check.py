@@ -709,6 +709,67 @@ class CrossRepoFetchTests(unittest.TestCase):
                                     "fixture is not stale: plain status "
                                     "left .git/index unchanged")
 
+    def test_one_sibling_snapshot_per_manifest_and_new_read_per_run(self):
+        with tempfile.TemporaryDirectory() as parent:
+            repo, sib = self._fixture(parent)
+            tip = git(sib, "rev-parse", "origin/main").strip()
+            manifest = sc.parse_manifest(CROSS_REPO_MANIFEST)
+            manifest["vendored"] = [{"name": "page", "file": "copy.html",
+                                     "upstream": {"file": "../sibling/page.html"}}]
+            write(os.path.join(repo, "copy.html"), 'data-price="49"\n')
+            calls, spy, _ = self._spy_git()
+            with unittest.mock.patch.object(sc, "_git", spy):
+                for _ in range(2):
+                    result = sc.check(repo, manifest, fetch=True)
+                    self.assertEqual(result["exit_code"], 0)
+                    fact = result["facts"][0]["copies"][0]
+                    copy = result["vendored"]["vendored"][0]
+                    self.assertEqual(fact["source"], copy["source"])
+                    self.assertIn(tip[:12], copy["source"])
+                self.assertEqual(calls.count(["fetch", "--quiet"]), 2)
+                shows = [args[1] for args in calls if args[0] == "show"]
+                self.assertTrue(shows)
+                self.assertEqual(set(shows), {tip + ":page.html"})
+                calls.clear()
+                sc.check(repo, manifest)
+                self.assertEqual(sum("status" in args for args in calls), 1)
+                self.assertFalse(any("fetch" in args for args in calls))
+
+    def test_failed_fetch_warning_is_shared_and_retried_next_run(self):
+        with tempfile.TemporaryDirectory() as parent:
+            repo, _ = self._fixture(parent)
+            manifest = sc.parse_manifest(CROSS_REPO_MANIFEST)
+            manifest["facts"][0]["copies"] *= 2
+            calls, spy, _ = self._spy_git()
+
+            def offline(args, cwd):
+                if args[0] == "fetch":
+                    calls.append(args)
+                    return None
+                return spy(args, cwd)
+
+            with unittest.mock.patch.object(sc, "_git", offline):
+                copies = sc.check(repo, manifest, fetch=True)["facts"][0]["copies"]
+            self.assertEqual(calls.count(["fetch", "--quiet"]), 1)
+            self.assertTrue(all("fetch failed" in c["source"] for c in copies))
+            fresh = sc.check(repo, manifest, fetch=True)["facts"][0]["copies"]
+            self.assertTrue(all("fetch failed" not in c["source"] for c in fresh))
+
+    def test_unreadable_remote_text_is_unverified(self):
+        with tempfile.TemporaryDirectory() as parent:
+            repo, _ = self._fixture(parent)
+            seed = os.path.join(parent, "seed")
+            with open(os.path.join(seed, "page.html"), "wb") as stream:
+                stream.write(b"invalid \xff")
+            git(seed, "-c", "user.email=t@t", "-c", "user.name=t",
+                "commit", "--quiet", "-am", "binary")
+            git(seed, "push", "--quiet", "origin", "main")
+            result = sc.check_vendored(repo, {"vendored": [
+                {"file": "index.md", "upstream": {"file": "../sibling/page.html"}}
+            ]}, fetch=True)
+            self.assertEqual(result["summary"]["unverified"], 1)
+            self.assertIn("UTF-8", result["vendored"][0]["source"])
+
     def test_fetch_runs_only_fetch_and_reads(self):
         """Must-still-fire: --fetch does fetch, and the write surface stops
         there — no pull/rebase/merge/checkout/reset, and the working tree and

@@ -456,8 +456,11 @@ cost, because it is the tool's entire write surface:
 | update the sibling's remote-tracking refs, `FETCH_HEAD`, and object store | move its working tree, index, `HEAD`, or any local branch |
 | | write any file, anywhere |
 
-The report labels each cross-repo value with its ref and tip date — e.g.
-`remote origin/main @ 2026-07-28`. If the fetch itself fails (offline, auth, no
+For each manifest, facts and vendored files share a single fetch per
+sibling checkout. The checker resolves the tracking ref once and reads all
+files at that commit, even if the ref moves during the check. Reports include
+the ref, tip date and short commit ID, for example
+`remote origin/main @ 2026-07-28 (0123456789ab)`. If the fetch itself fails (offline, auth, no
 remote), the value still comes from whatever refs were on disk and is labelled
 `fetch failed; local mirror may be stale`, so a stale mirror can't pass as a
 fresh one.
