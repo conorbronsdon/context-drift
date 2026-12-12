@@ -2773,7 +2773,7 @@ def render_budgets(result):
 # (above local_section when set). `vendor --print-sha` prints current values.
 # --------------------------------------------------------------------------- #
 VENDOR_KEYS = {"name", "file", "upstream", "sha256", "local_section", "note"}
-UPSTREAM_KEYS = {"file", "repo"}
+UPSTREAM_KEYS = {"file", "repo", "sha256"}
 
 
 def validate_vendored(vendored, repo_names=()):
@@ -2810,7 +2810,12 @@ def validate_vendored(vendored, repo_names=()):
                 for key in up:
                     if key not in UPSTREAM_KEYS:
                         errors.append(f"{name}.upstream: unknown key "
-                                      f"{key!r}; allowed: file, repo")
+                                      f"{key!r}; allowed: file, repo, sha256")
+                if "sha256" in up:
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", str(up["sha256"])):
+                        errors.append(f"{name}.upstream: sha256 must be 64 hex characters")
+                    if not v.get("sha256"):
+                        errors.append(f"{name}: upstream.sha256 requires a local sha256")
                 repo = up.get("repo")
                 if repo is not None and repo not in repo_names:
                     errors.append(f"{name}.upstream: repo {repo!r} is not "
@@ -2880,21 +2885,35 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
         if upstream_text is not None:
             matches = body == upstream_text
             row["upstream_sha256"] = _sha(upstream_text)
-            if matches:
+            if "sha256" in up:
+                # An adaptation has two independently reviewed baselines.
+                # Even a newly identical pair must pass both pins.
+                moved = row["upstream_sha256"] != str(up["sha256"]).lower()
+                row["upstream_changed"] = moved
+                row["local_changed"] = edited
+                row["status"] = "edited" if edited else "stale" if moved else "in_sync"
+                if edited or moved:
+                    sides = ("local and upstream" if edited and moved else
+                             "local" if edited else "upstream")
+                    row["note"] = f"{sides} changed since the reviewed adaptation"
+                    if v.get("note"):
+                        row["note"] += f" ({v['note']})"
+            elif matches:
                 row["status"] = "edited" if edited else "in_sync"
                 if edited:
                     row["note"] = ("copy matches upstream but not its "
                                    "sha256 pin; update the pin")
             else:
-                added, removed, diff = _diff_summary(
-                    body, upstream_text, v["file"], row["upstream"])
-                row["diff"] = diff
-                row["added"], row["removed"] = added, removed
                 row["status"] = "edited" if edited else "stale"
                 row["note"] = (
                     "local copy was edited since it was pinned"
                     if edited else
                     "upstream changed since this copy was taken")
+            if not matches and row["status"] != "in_sync":
+                added, removed, diff = _diff_summary(
+                    body, upstream_text, v["file"], row["upstream"])
+                row["diff"] = diff
+                row["added"], row["removed"] = added, removed
         elif up:
             row["status"] = "unverified"
         else:  # pin only, no upstream to compare

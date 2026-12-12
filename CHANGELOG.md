@@ -8,6 +8,9 @@ All notable changes to ssot-check are documented here. The format follows
 
 ### Added
 
+- `vendor` and `check` support a separate `upstream.sha256` for reviewed
+  adaptations. Changes to either side require a new review.
+
 - **`budget`**: simulates the load limits agent runtimes apply to instruction
   files and lists the Markdown sections past the cut, the instructions no
   session sees. Built-in presets for Claude Code `MEMORY.md` (200 lines or
