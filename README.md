@@ -122,7 +122,7 @@ Common options (`check`, `validate`, `explain`):
 | Option | Meaning |
 |--------|---------|
 | `-f, --manifest PATH` | Manifest path (default `.ssot.yaml`). |
-| `--root DIR` | Repo root for relative paths (default: the manifest's directory). |
+| `--root DIR` | Existing directory for relative paths. Defaults to the manifest's directory. An explicit missing, empty-string or non-directory path exits 2. |
 | `--json` | Machine-readable output (`check`, `discover`, `explain`, `fleet`). |
 | `--fetch` | For cross-repo copies, run `git fetch` in the sibling repo and compare against its remote-tracking ref. Makes a network call and updates that repo's remote-tracking refs and `FETCH_HEAD`; never pulls, rebases, or touches its working tree. Off by default. `check`/`explain`/`fleet`. |
 | `--repo NAME=PATH` | Where a [named repo](#named-repos) is checked out on this machine. Repeatable. `check`/`explain`/`fleet`. |
