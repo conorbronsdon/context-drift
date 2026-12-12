@@ -45,6 +45,20 @@ class JsonExtractTests(unittest.TestCase):
         self.assertEqual(self.value("nested.list.1.price")[0], "400")
         self.assertEqual(self.value("flag")[0], "true")
 
+    def test_exact_json_numbers(self):
+        for raw, expected in [("9007199254740993.25", "9007199254740993.25"),
+                              ("1.00e-8", "0.00000001"), ("-0.0", "0"),
+                              ("2.67e3", "2670")]:
+            self.assertEqual(sc.extract_json('{"price":' + raw + '}', "price")[0], expected)
+
+    def test_ambiguous_or_nonfinite_json_is_not_a_fact(self):
+        for raw in ('{"a":1,"a":2}', '{"a":NaN}', '{"a":-Infinity}', '{"a":1e9999999}'):
+            with self.subTest(raw=raw):
+                value, _, error = sc.extract_json(raw, "a")
+                self.assertIsNone(value)
+                self.assertIn("not valid JSON", error)
+        self.assertIsNone(sc.extract_json('{"a":[0]}', "a." + "9" * 5000)[0])
+
     def test_length(self):
         self.assertEqual(self.value("episodes.#")[0], "3")
         self.assertEqual(self.value("nested.#")[0], "1")
@@ -235,6 +249,23 @@ class FloorTests(unittest.TestCase):
             sc.render_check(r)
         self.assertIn("(floor lagging)", buf.getvalue())
         self.assertIn("13.2% below", buf.getvalue())
+
+    def test_exact_thresholds(self):
+        for percent in range(1, 100):
+            with self.subTest(percent=percent):
+                self.assertTrue(sc.compare_floor("100", str(100 - percent), percent)[0])
+        self.assertTrue(sc.compare_floor("2000", "1.99K", "0.5")[0])
+        self.assertEqual(sc.compare_floor("2000", "1.98999999999999999999K", "0.5")[1],
+                         "floor_lagging")
+        self.assertEqual(sc.compare_floor("9007199254740992", "9007199254740993")[1],
+                         "overstated")
+
+    def test_exact_currency_and_rounding(self):
+        self.assertFalse(sc.values_match("9007199254740992", "9007199254740993", "currency")[0])
+        self.assertEqual(sc.normalize_value("$0.000000010", "currency"), "0.00000001")
+        self.assertEqual(sc.format_like("12.5", "$11.00", "currency"), "$12.50")
+        self.assertEqual(sc.format_like("0.00000001", "4.30", "currency"), "0.00000001")
+        self.assertFalse(sc.values_match("123", "1+20", "integer", "floor-10")[0])
 
     def test_floor_number_parsing(self):
         self.assertEqual(sc._floor_number("13.4K+"), 13400)

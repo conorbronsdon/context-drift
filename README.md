@@ -232,7 +232,9 @@ facts:
   - `integer`: strips thousands separators (`,` `_` whitespace) and a trailing
     `+`, compares numerically. `1,234` == `1234` == `1234+`.
   - `currency`: strips a leading currency symbol (`$ € £ ¥`), separators, and a
-    trailing `+`; compares numerically (decimals allowed). Does **not** expand
+    trailing `+`. Comparisons use exact decimal amounts. Match the currency
+    unit in the pattern when it matters. The symbol is ignored and there is
+    no conversion between currencies. Does **not** expand
     magnitude suffixes — `$5k` is not a currency amount; keep it `string`.
   - `semver`: ignores a leading `v`. `v1.2.3` == `1.2.3`.
   - `date`: parses common formats (`2026-07-13`, `07/13/2026`, `July 13, 2026`,
@@ -294,6 +296,11 @@ stopped. Give `json` or `pattern`, not both. The reported line is approximate:
 where the last named key first appears in the file. Discovery does not read
 JSON files.
 
+JSON numbers retain decimal precision, including fractional prices. Duplicate
+object keys, nonfinite numbers and decimal exponents whose adjusted magnitude
+exceeds 10,000 are rejected so a locator cannot silently select one of several
+values or expand a tiny input into unbounded output.
+
 ### Floors
 
 Promotional copy rounds down on purpose: `80+ episodes`, `1,200+ readers`,
@@ -312,7 +319,8 @@ that percentage below it:
 
 - A floor above the canonical is **DRIFTED (floor overstates)**: the copy
   claims more than is true.
-- A floor more than `max_gap_pct` below is **DRIFTED (floor lagging)**, with
+- A floor exactly at `max_gap_pct` passes (93 against 100 with a 7% limit).
+  A floor more than `max_gap_pct` below is **DRIFTED (floor lagging)**, with
   the gap in the report. Without `max_gap_pct`, only overstatement is checked.
 - Floors accept separators, a currency symbol, a trailing `+` and a `K`, `M`
   or `B` suffix (`13.4K` is 13,400). Both values must be zero or positive; a
