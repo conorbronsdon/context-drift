@@ -399,6 +399,21 @@ def _non_string_values(manifest, line_of):
             if isinstance(rdef, dict):
                 need_str(rdef, "path", f"repos.{rname}")
 
+    for section, fields in (
+            ("budgets", ("name", "note", "combine", "part", "level")),
+            ("vendored", ("name", "note", "local_section", "sha256"))):
+        rows = manifest.get(section)
+        for i, row in enumerate(rows if isinstance(rows, list) else []):
+            if not isinstance(row, dict):
+                continue
+            where = f"{section}[{i}]"
+            for key in fields:
+                need_str(row, key, where)
+            up = row.get("upstream")
+            if section == "vendored" and isinstance(up, dict):
+                for key in ("file", "repo", "sha256"):
+                    need_str(up, key, where + ".upstream")
+
     facts = manifest.get("facts")
     for i, fact in enumerate(facts if isinstance(facts, list) else []):
         if not isinstance(fact, dict):
@@ -512,12 +527,13 @@ def validate_manifest(manifest):
         errors.extend(validate_budgets(manifest["budgets"]))
     if manifest.get("vendored") is not None:
         errors.extend(validate_vendored(manifest["vendored"], repo_names))
-    other_checks = manifest.get("budgets") is not None or \
-        manifest.get("vendored") is not None
+    other_checks = bool(manifest.get("budgets") or manifest.get("vendored"))
 
     facts = manifest.get("facts")
     if facts is None:
-        if not other_checks:
+        if not other_checks and ("budgets" in manifest or "vendored" in manifest):
+            err("empty manifest — supply at least one fact, budget or vendored file")
+        elif not other_checks:
             err("missing required key 'facts' (or 'budgets' / 'vendored')",
                 manifest, "facts")
         return errors
@@ -2830,7 +2846,13 @@ def validate_vendored(vendored, repo_names=()):
         if not isinstance(v, dict):
             errors.append(f"{where}: must be a mapping")
             continue
-        name = v.get("name") or where
+        name = v.get("name") or v.get("file") or where
+        if not isinstance(name, str):
+            errors.append(f"{where}: name and file must be strings")
+            continue
+        if "local_section" in v and (not isinstance(v["local_section"], str)
+                                     or not v["local_section"].strip()):
+            errors.append(f"{name}: local_section must be a non-empty marker")
         if name in seen:
             errors.append(f"duplicate vendored name {name!r}")
         seen.add(name)
@@ -2840,14 +2862,14 @@ def validate_vendored(vendored, repo_names=()):
                                                   sorted(VENDOR_KEYS), n=1)
                 hint = f" (did you mean {close[0]!r}?)" if close else ""
                 errors.append(f"{name}: unknown key {key!r}{hint}")
-        if not isinstance(v.get("file"), str) or not v.get("file"):
+        if not isinstance(v.get("file"), str) or not v["file"].strip():
             errors.append(f"{name}: 'file' (the local copy) is required")
         up = v.get("upstream")
         if up is None and not v.get("sha256"):
             errors.append(f"{name}: give 'upstream', 'sha256' or both")
         if up is not None:
-            if not isinstance(up, dict) or not isinstance(up.get("file"),
-                                                          str):
+            if (not isinstance(up, dict) or not isinstance(up.get("file"), str)
+                    or not up["file"].strip()):
                 errors.append(f"{name}: upstream must be a mapping with "
                               "'file' (and optional 'repo')")
             else:
@@ -2861,7 +2883,7 @@ def validate_vendored(vendored, repo_names=()):
                     if not v.get("sha256"):
                         errors.append(f"{name}: upstream.sha256 requires a local sha256")
                 repo = up.get("repo")
-                if repo is not None and repo not in repo_names:
+                if repo is not None and (not isinstance(repo, str) or repo not in repo_names):
                     errors.append(f"{name}.upstream: repo {repo!r} is not "
                                   "declared under 'repos:'")
         sha = v.get("sha256")
@@ -2884,12 +2906,21 @@ def _sha(text):
 
 
 def _diff_summary(old, new, old_label, new_label):
-    diff = list(difflib.unified_diff(old.splitlines(), new.splitlines(),
-                                     old_label, new_label, lineterm="", n=0))
-    added = sum(1 for d in diff if d.startswith("+")
-                and not d.startswith("+++"))
-    removed = sum(1 for d in diff if d.startswith("-")
-                  and not d.startswith("---"))
+    # Compare with line endings intact so a final-newline edit is visible.
+    # The first two records alone are headers. Real content can start +++/---.
+    records = difflib.unified_diff(old.splitlines(keepends=True),
+                                   new.splitlines(keepends=True),
+                                   old_label, new_label, lineterm="", n=0)
+    diff = []
+    added = removed = 0
+    for index, record in enumerate(records):
+        diff.append(record.removesuffix("\n"))
+        if index < 2 or record.startswith("@@"):
+            continue
+        added += int(record.startswith("+"))
+        removed += int(record.startswith("-"))
+        if not record.endswith("\n"):
+            diff.append(r"\ No newline at end of file")
     return added, removed, diff
 
 
@@ -2904,16 +2935,20 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
         row = {"name": name, "file": v["file"], "status": None}
         copy = _read_file(_resolve(root, v["file"]))
         if copy is None:
-            row.update(status="missing", note="local copy not found")
+            row.update(status="missing", note="local copy missing or unreadable")
             results.append(row)
             continue
         body = _above_marker(copy, v.get("local_section"))
         row["sha256"] = _sha(body)
         pinned = str(v["sha256"]).lower() if v.get("sha256") else None
         edited = pinned is not None and pinned != row["sha256"]
+        if pinned:
+            row.update(expected_sha256=pinned, local_changed=edited)
         up = v.get("upstream")
         upstream_text = None
         if up:
+            if "sha256" in up:
+                row["expected_upstream_sha256"] = str(up["sha256"]).lower()
             abspath, display, cross, err = _locate(root, up["file"],
                                                    up.get("repo"), repos)
             row["upstream"] = display
@@ -2935,7 +2970,6 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
                 # Even a newly identical pair must pass both pins.
                 moved = row["upstream_sha256"] != str(up["sha256"]).lower()
                 row["upstream_changed"] = moved
-                row["local_changed"] = edited
                 row["status"] = "edited" if edited else "stale" if moved else "in_sync"
                 if edited or moved:
                     sides = ("local and upstream" if edited and moved else
@@ -2953,7 +2987,8 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
                 row["note"] = (
                     "local copy was edited since it was pinned"
                     if edited else
-                    "upstream changed since this copy was taken")
+                    "upstream changed since this copy was taken" if pinned else
+                    "files differ; without a pin the changed side is unknown")
             if not matches and row["status"] != "in_sync":
                 added, removed, diff = _diff_summary(
                     body, upstream_text, v["file"], row["upstream"])
@@ -2961,6 +2996,8 @@ def check_vendored(root, manifest, fetch=False, repo_overrides=None,
                 row["added"], row["removed"] = added, removed
         elif up:
             row["status"] = "unverified"
+            if edited:
+                row["note"] = "upstream unavailable; local copy also differs from its pin"
         else:  # pin only, no upstream to compare
             row["status"] = "edited" if edited else "in_sync"
             if edited:
@@ -2979,7 +3016,10 @@ def render_vendored(result, show_diff=False):
     s = result["summary"]
     _print(f"SSOT VENDORED — {len(result['vendored'])} copied file(s)")
     _print("")
-    for status, title in (("stale", "STALE (upstream moved)"),
+    unpinned = any(r["status"] == "stale" and "expected_sha256" not in r
+                   for r in result["vendored"])
+    stale_title = "STALE (files differ)" if unpinned else "STALE (upstream moved)"
+    for status, title in (("stale", stale_title),
                           ("edited", "EDITED LOCALLY"),
                           ("missing", "MISSING"),
                           ("unverified", "UNVERIFIED")):

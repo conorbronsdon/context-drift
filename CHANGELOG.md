@@ -27,7 +27,7 @@ All notable changes to ssot-check are documented here. The format follows
 - **`vendor`**: checks files copied in from another repo (skills, prompts,
   configs) against their upstream through a manifest `vendored:` list, and
   against an optional sha256 pin, reporting each copy as in sync, `stale`
-  (upstream moved), `edited` (changed locally), missing or unverified.
+  (differs from upstream), `edited` (changed locally), missing or unverified.
   `local_section` excludes a local tail; `--diff`, `--print-sha` and `--fetch`
   are supported. Newlines are normalized, so CRLF checkouts are not drift.
 - `check` runs a manifest's `budgets:` and `vendored:` entries when it declares
@@ -35,6 +35,14 @@ All notable changes to ssot-check are documented here. The format follows
   required when either is present). The JSON schema covers both sections.
 
 ### Changed
+
+- Check and fleet totals include budget and vendored failures. Budgets count
+  CRLF bytes and report unreadable overrides. Empty check lists alone cannot
+  qualify as a valid manifest.
+- Vendor reports distinguish an unpinned difference from a known upstream
+  change. Diffs include final-newline edits and count lines beginning with
+  repeated plus or minus signs. A local pin mismatch stays visible even if
+  the upstream file is unavailable.
 
 - Fetch each sibling once per manifest and compare all of its files at one
   resolved commit. Reports include the short commit ID. Local checks share

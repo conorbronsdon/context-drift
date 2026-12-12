@@ -495,6 +495,45 @@ class VendorTests(unittest.TestCase):
         code, row = self.vendor()
         self.assertEqual((code, row["status"]), (0, "in_sync"))
 
+    def test_diff_shows_final_newline(self):
+        write(os.path.join(self.root, "skills", "SKILL.md"), "# Skill\nv2 rules")
+        code, row = self.vendor()
+        self.assertEqual(code, 1)
+        self.assertEqual((row["added"], row["removed"]), (1, 1))
+        self.assertIn(r"\ No newline at end of file", row["diff"])
+        self.assertIn("changed side is unknown", row["note"])
+        code, report = run(["vendor", "-f", self.manifest(), "--diff"])
+        self.assertIn("STALE (files differ)", report)
+        self.assertNotIn("upstream moved", report)
+
+    def test_diff_counts_real_plus_and_minus_lines(self):
+        added, removed, diff = sc._diff_summary("---\n", "+++\n", "a", "b")
+        self.assertEqual((added, removed), (1, 1))
+        self.assertEqual(diff[-2:], ["----", "++++"])
+
+    def test_local_edit_reported_when_upstream_unavailable(self):
+        write(os.path.join(self.root, "skills", "SKILL.md"), "edited")
+        os.rename(self.up, self.up + ".gone")
+        code, row = self.vendor(f"      sha256: {sc._sha('original')}\n"
+                                f"    sha256: {sc._sha('reviewed')}\n")
+        self.assertEqual((code, row["status"]), (1, "unverified"))
+        self.assertTrue(row["local_changed"])
+        self.assertEqual(row["expected_sha256"], sc._sha("reviewed"))
+        self.assertEqual(row["expected_upstream_sha256"], sc._sha("original"))
+        self.assertIn("also differs", row["note"])
+
+    def test_invalid_manifest_shapes_are_config_errors(self):
+        for data in ("budgets: []", "vendored: []", "facts: []\nbudgets: []",
+                     "budgets:\n  - file: a\n    max_lines: 4\n    level:\n      - warn",
+                     "vendored:\n  - name:\n      - bad\n    file: example",
+                     "vendored:\n  - file: a\n    upstream:\n      file: b\n      repo:\n        - bad",
+                     "vendored:\n  - file: a\n    upstream:\n      file: ''",
+                     "vendored:\n  - file: a\n    upstream:\n      file: b\n    local_section: ''"):
+            with self.subTest(data=data):
+                manifest = os.path.join(self.root, ".ssot.yaml")
+                write(manifest, data + "\n")
+                self.assertEqual(run(["check", "-f", manifest])[0], 2)
+
     def test_crlf_copy_is_in_sync(self):
         write(os.path.join(self.root, "skills", "SKILL.md"),
               "# Skill\nv2 rules\n", newline="\r\n")
