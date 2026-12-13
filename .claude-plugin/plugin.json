@@ -1,6 +1,6 @@
 {
   "name": "context-drift",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Keep the files agents read true: copied-fact drift, stale vendored skills, and instructions past a runtime's load limit, checked against a curated manifest.",
   "author": {
     "name": "Conor Bronsdon",
