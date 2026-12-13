@@ -1135,7 +1135,8 @@ def _git(args, cwd):
         # surrogateescape: `-z` output carries raw, possibly non-UTF-8 paths.
         out = subprocess.run(["git"] + _git_safe_args(cwd) + args, cwd=cwd,
                              capture_output=True, text=True, timeout=30,
-                             errors="surrogateescape", env=_git_env())
+                             encoding="utf-8", errors="surrogateescape",
+                             env=_git_env())
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:
@@ -3802,9 +3803,13 @@ def plan_fixes(root, manifest, result, snapshots=None):
                     reason = "replacement would invalidate a copy pattern"
                     break
             normalized = preview.replace("\r\n", "\n").replace("\r", "\n")
+            original = snapshots[rel].replace("\r\n", "\n").replace("\r", "\n")
             for locator, expected in protected.get(rel, []):
                 value, _, count, _ = extract_locator(normalized, locator)
-                if value != expected or count != 1:
+                # A locator that was already ambiguous stays an advisory
+                # warning; only a changed value or match count is a disturbance.
+                before = extract_locator(original, locator)[2]
+                if value != expected or count != before:
                     reason = "edit would disturb a canonical or in-sync locator"
                     break
         if reason:
