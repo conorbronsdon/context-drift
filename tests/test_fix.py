@@ -197,6 +197,32 @@ class FixTests(unittest.TestCase):
         m = BASE + "          - file: kit.md\n            pattern: '1,100 readers and ([0-9,]+) people'\n"
         self.assert_refused(m, "disturb", kit="1,100 readers and 1,268 people")
 
+    def test_already_ambiguous_neighbour_does_not_block_edit(self):
+        m = BASE + "          - file: kit.md\n            pattern: '([0-9]+) people'\n"
+        self.setup_repo(manifest=m, owner="Subscribers: 1268\n",
+                        kit="1,100 readers, 1268 people, 1268 people",
+                        newline="\n")
+        code, out = self.run_fix("--write")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.kit(), "1,268 readers, 1268 people, 1268 people")
+
+    def test_other_facts_ambiguous_canonical_does_not_block_edit(self):
+        m = BASE + (
+            "      - name: tier\n"
+            "        type: string\n"
+            "        canonical:\n"
+            "          file: kit.md\n"
+            "          pattern: 'tier (\\w+)'\n"
+            "        copies:\n"
+            "          - file: owner.md\n"
+            "            pattern: 'Plan: (\\w+)'\n")
+        self.setup_repo(manifest=m, owner="Subscribers: 1,268\nPlan: gold\n",
+                        kit="1,100 readers, tier gold, tier gold\n",
+                        newline="\n")
+        code, out = self.run_fix("--write")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.kit(), "1,268 readers, tier gold, tier gold\n")
+
     def test_changed_file_is_not_overwritten(self):
         self.setup_repo()
         plan = sc.plan_fixes
