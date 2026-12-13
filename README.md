@@ -123,9 +123,9 @@ Common options (`check`, `validate`, `explain`):
 |--------|---------|
 | `-f, --manifest PATH` | Manifest path (default `.ssot.yaml`). |
 | `--root DIR` | Existing directory for relative paths. Defaults to the manifest's directory. An explicit missing, empty-string or non-directory path exits 2. |
-| `--json` | Machine-readable output (`check`, `discover`, `explain`, `fleet`). |
-| `--fetch` | For cross-repo copies, run `git fetch` in the sibling repo and compare against its remote-tracking ref. Makes a network call and updates that repo's remote-tracking refs and `FETCH_HEAD`; never pulls, rebases, or touches its working tree. Off by default. `check`/`explain`/`fleet`. |
-| `--repo NAME=PATH` | Where a [named repo](#named-repos) is checked out on this machine. Repeatable. `check`/`explain`/`fleet`. |
+| `--json` | Machine-readable output (`check`, `discover`, `explain`, `fleet`, `pointers`, `budget`, `vendor`). |
+| `--fetch` | For cross-repo copies, run `git fetch` in the sibling repo and compare against its remote-tracking ref. Makes a network call and updates that repo's remote-tracking refs and `FETCH_HEAD`; never pulls, rebases, or touches its working tree. Off by default. `check`/`explain`/`fleet`/`vendor`. |
+| `--repo NAME=PATH` | Where a [named repo](#named-repos) is checked out on this machine. Repeatable. `check`/`explain`/`fix`/`fleet`/`pointers`/`vendor`. |
 | `--strict` | Exit `1` when a locator's pattern matches more than once. Without it, `check` lists the locator under **AMBIGUOUS LOCATORS** and counts it in `summary.warnings`, but does not fail. `check`. |
 
 `discover` takes `--root DIR`, repeatable `--ignore GLOB`, and `--json`. With
@@ -796,7 +796,7 @@ repository's `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/conorbronsdon/context-drift
-    rev: v0.3.1
+    rev: v0.4.0
     hooks:
       - id: ssot-check            # check, on every commit
       - id: ssot-check-validate   # validate, when .ssot.yaml changes
@@ -832,7 +832,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: conorbronsdon/context-drift@v0.3.1
+      - uses: conorbronsdon/context-drift@v0.4.0
         with:
           manifest: .ssot.yaml   # optional (default)
           discover: warn         # optional; off (default) or warn

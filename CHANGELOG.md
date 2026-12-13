@@ -4,7 +4,7 @@ All notable changes to ssot-check are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## [0.4.0] — 2026-12-13
 
 ### Added
 
@@ -64,6 +64,22 @@ All notable changes to ssot-check are documented here. The format follows
 
 ### Fixed
 
+- Count root `.claude/CLAUDE.md` as startup context. Keep an unchanged ambiguous locator from blocking an unrelated repair and decode Git output as UTF-8.
+
+- An explicit `--root` that is missing, empty or not a directory exits `2`
+  in every subcommand. Only the first argument selects a subcommand, so an
+  option value such as `--manifest check` or `--root budget` no longer
+  changes which command runs (#63).
+- Amount and percentage comparisons use exact decimals, so fractional
+  prices compare correctly and a floor exactly at `max_gap_pct` passes. JSON
+  locators reject duplicate keys, nonfinite numbers and oversized decimal
+  exponents (#62).
+- `fix` decides per copy locator, so one stale copy in a file can be updated
+  while another is left for review, and it refuses a replacement that would
+  break a matched pattern or disturb another value, or a file that changed
+  after planning (#61).
+- The GitHub Action rejects a misspelled `fetch`, `json`, `strict` or
+  `discover` input before running any check or fetch (#60).
 - `budget` and `pointers` now ignore examples inside longer Markdown
   fences even when they contain shorter fences or a different delimiter.
   An unclosed fence in one file no longer hides sections in the next.

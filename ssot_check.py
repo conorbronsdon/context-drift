@@ -33,7 +33,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 VALID_TYPES = {"string", "integer", "currency", "semver", "date"}
 VALID_ROUNDING = {"floor-10", "floor-100", "floor-1000", "floor-1000-as-K"}
@@ -1135,7 +1135,8 @@ def _git(args, cwd):
         # surrogateescape: `-z` output carries raw, possibly non-UTF-8 paths.
         out = subprocess.run(["git"] + _git_safe_args(cwd) + args, cwd=cwd,
                              capture_output=True, text=True, timeout=30,
-                             errors="surrogateescape", env=_git_env())
+                             encoding="utf-8", errors="surrogateescape",
+                             env=_git_env())
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:
@@ -2600,10 +2601,11 @@ def _ondemand(rel, text):
     """Claude Code loads these on demand, under its per-file character cap:
     CLAUDE.md / CLAUDE.local.md below the root, any rules file below the
     root's own .claude/rules/, and root rules with a `paths:` frontmatter
-    key. The root CLAUDE.md and unscoped root rules load at launch."""
+    key. The root CLAUDE.md (./CLAUDE.md or ./.claude/CLAUDE.md) and
+    unscoped root rules load at launch."""
     parts = PurePosixPath(rel).parts
     if parts[-1] in ("CLAUDE.md", "CLAUDE.local.md"):
-        return len(parts) > 1
+        return len(parts) > 1 and parts != (".claude", "CLAUDE.md")
     if parts[:2] == (".claude", "rules"):
         return any(re.match(r"^paths\s*:", ln)
                    for ln in _frontmatter(text))
@@ -3802,9 +3804,13 @@ def plan_fixes(root, manifest, result, snapshots=None):
                     reason = "replacement would invalidate a copy pattern"
                     break
             normalized = preview.replace("\r\n", "\n").replace("\r", "\n")
+            original = snapshots[rel].replace("\r\n", "\n").replace("\r", "\n")
             for locator, expected in protected.get(rel, []):
                 value, _, count, _ = extract_locator(normalized, locator)
-                if value != expected or count != 1:
+                # A locator that was already ambiguous stays an advisory
+                # warning; only a changed value or match count is a disturbance.
+                before = extract_locator(original, locator)[2]
+                if value != expected or count != before:
                     reason = "edit would disturb a canonical or in-sync locator"
                     break
         if reason:
