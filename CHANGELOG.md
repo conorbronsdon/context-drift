@@ -4,7 +4,7 @@ All notable changes to ssot-check are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## [0.4.0] — 2026-12-13
 
 ### Added
 
@@ -63,6 +63,8 @@ All notable changes to ssot-check are documented here. The format follows
   preview card shows the same and drops its stale "45 tests" line.
 
 ### Fixed
+
+- Count root `.claude/CLAUDE.md` as startup context. Keep an unchanged ambiguous locator from blocking an unrelated repair and decode Git output as UTF-8.
 
 - An explicit `--root` that is missing, empty or not a directory exits `2`
   in every subcommand. Only the first argument selects a subcommand, so an

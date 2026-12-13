@@ -33,7 +33,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 VALID_TYPES = {"string", "integer", "currency", "semver", "date"}
 VALID_ROUNDING = {"floor-10", "floor-100", "floor-1000", "floor-1000-as-K"}
