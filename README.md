@@ -913,6 +913,12 @@ which reads the canonical root `SKILL.md` and runs the bundled `ssot_check.py`.
 It adds no hooks or MCP servers. As with Codex, run the skill against your
 target repository, not the plugin installation directory.
 
+## More from me
+
+- [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing): a skill that audits and rewrites text to remove AI writing patterns.
+- [What I'm building](https://conorbronsdon.com/builds/?utm_source=github&utm_medium=referral&utm_campaign=repo-readme&utm_content=context-drift): agent skills, MCP servers and creator tools.
+- [Chain of Thought](https://chainofthought.show/?utm_source=github&utm_medium=referral&utm_campaign=repo-readme&utm_content=context-drift): conversations with the people shipping AI systems.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
