@@ -27,7 +27,9 @@ GITHUB = ROOT / ".github"
 USES_RE = re.compile(r"""^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)["']?\s*(#.*)?$""")
 # A step written as a flow mapping: `- {uses: owner/action@v4, with: ...}`.
 FLOW_USES_RE = re.compile(r"""^\s*-\s*\{[^}]*?\buses:\s*["']?([^\s"'#,}]+)""")
-BLOCK_SCALAR_RE = re.compile(r"""^(\s*)(?:-\s+)?[^\s#][^:#]*:\s*[|>][-+0-9]*\s*(?:#.*)?$""")
+# Group 1 runs up to the key, not the dash: under `- name: >-` a sibling `uses:` is
+# structure, not part of the name.
+BLOCK_SCALAR_RE = re.compile(r"""^(\s*(?:-\s+)?)[^\s#][^:#]*:\s*[|>][-+0-9]*\s*(?:#.*)?$""")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 VERSION_COMMENT_RE = re.compile(r"#\s*v?\d")
 SHA1 = "11d5960a326750d5838078e36cf38b85af677262"
@@ -167,6 +169,15 @@ class ParserControls(unittest.TestCase):
             "        uses: actions/setup-python@v5\n"
         )
         self.assertEqual(unpinned_uses(text), ["actions/setup-python@v5"])
+
+    def test_flags_a_step_whose_name_is_a_block_scalar(self):
+        text = (
+            "      - name: >-\n"
+            "          Check out\n"
+            "          uses: not-a-step@v1\n"
+            "        uses: actions/checkout@v4\n"
+        )
+        self.assertEqual(unpinned_uses(text), ["actions/checkout@v4"])
 
 
 class PermissionsControls(unittest.TestCase):
