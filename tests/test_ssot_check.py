@@ -1024,12 +1024,17 @@ class GlobSymlinkTests(unittest.TestCase):
     """A copy glob must not reach outside the manifest's repo through a
     symlink. Symlinks that stay inside the repo keep working."""
 
+    # Longer than the 8 random characters in a temp folder name, so finding it
+    # in the output can only mean the file was read.
+    OUTSIDE = "987654321"
+
     def _fixture(self, parent):
         root = os.path.join(parent, "repo")
         write(os.path.join(root, "index.md"), "Total Episodes: 62\n")
         write(os.path.join(root, "docs", "a.md"), "62 episodes shipped\n")
         outside = os.path.join(parent, "outside")
-        write(os.path.join(outside, "secret.md"), "61 episodes shipped\n")
+        write(os.path.join(outside, "secret.md"),
+              f"{self.OUTSIDE} episodes shipped\n")
         return root, outside
 
     def test_symlink_out_of_the_repo_is_a_stale_entry_and_not_read(self):
@@ -1048,7 +1053,7 @@ class GlobSymlinkTests(unittest.TestCase):
                 self.assertIn("outside the repo", copies[rel]["note"])
                 self.assertNotIn("value", copies[rel])
             self.assertEqual(result["exit_code"], 1)
-            self.assertNotIn("61", json.dumps(result))
+            self.assertNotIn(self.OUTSIDE, json.dumps(result))
 
     def test_fix_and_discover_skip_a_symlink_out_of_the_repo(self):
         with tempfile.TemporaryDirectory() as parent:
@@ -1062,7 +1067,8 @@ class GlobSymlinkTests(unittest.TestCase):
             self.assertNotIn("leak.md", json.dumps(found, default=str))
             with open(os.path.join(outside, "secret.md"),
                       encoding="utf-8") as fh:
-                self.assertEqual(fh.read(), "61 episodes shipped\n")
+                self.assertEqual(fh.read(),
+                                 f"{self.OUTSIDE} episodes shipped\n")
 
     def test_symlink_inside_the_repo_still_checks(self):
         """Must-not-fire: a repo that links its own docs keeps working."""
