@@ -1024,8 +1024,8 @@ class GlobSymlinkTests(unittest.TestCase):
     """A copy glob must not reach outside the manifest's repo through a
     symlink. Symlinks that stay inside the repo keep working."""
 
-    # Longer than the 8 random characters in a temp folder name, so finding it
-    # in the output can only mean the file was read.
+    # Longer than the 8 random characters in a temp folder name, so a random
+    # name can't contain it.
     OUTSIDE = "987654321"
 
     def _fixture(self, parent):
@@ -1053,7 +1053,8 @@ class GlobSymlinkTests(unittest.TestCase):
                 self.assertIn("outside the repo", copies[rel]["note"])
                 self.assertNotIn("value", copies[rel])
             self.assertEqual(result["exit_code"], 1)
-            self.assertNotIn(self.OUTSIDE, json.dumps(result))
+            # `root` is the temp folder's path, not something read from a file.
+            self.assertNotIn(self.OUTSIDE, json.dumps(dict(result, root="")))
 
     def test_fix_and_discover_skip_a_symlink_out_of_the_repo(self):
         with tempfile.TemporaryDirectory() as parent:
