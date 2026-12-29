@@ -916,6 +916,7 @@ target repository, not the plugin installation directory.
 
 ## More from me
 
+- [tendmemory](https://github.com/conorbronsdon/tendmemory): agent memory that rereads the source before it answers. context-drift checks the files agents are told to follow; tendmemory checks what they remember, and it can read a context-drift report to flag memories whose source drifted. Pre-release alpha.
 - [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing): a skill that audits and rewrites text to remove AI writing patterns.
 - [What I'm building](https://conorbronsdon.com/builds/?utm_source=github&utm_medium=referral&utm_campaign=repo-readme&utm_content=context-drift): agent skills, MCP servers and creator tools.
 - [Chain of Thought](https://chainofthought.show/?utm_source=github&utm_medium=referral&utm_campaign=repo-readme&utm_content=context-drift): conversations with the people shipping AI systems.
