@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Run ssot_check.py from Python's bytecode cache.
+
+Python recompiles a script it runs directly on every start, but caches a module
+it imports. Importing the CLI from here roughly halves its startup time.
+"""
+
+import os
+import sys
+
+# Replaces bin/, so imports resolve as they do for `python3 ssot_check.py`.
+# realpath lets this file be symlinked onto PATH.
+sys.path[0] = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+import ssot_check  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(ssot_check.main())
