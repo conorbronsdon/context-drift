@@ -4,6 +4,14 @@ All notable changes to ssot-check are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The pre-commit framework hooks start in roughly half the time. They run the
+  CLI through the new `bin/ssot-check`, which lets Python reuse its compiled
+  copy. `python3 ssot_check.py` works as before.
+
 ## [0.4.0] — 2026-12-13
 
 ### Added

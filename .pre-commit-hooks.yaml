@@ -6,14 +6,15 @@
 #     hooks:
 #       - id: ssot-check
 #
-# The hooks are stdlib Python with no install step. They read files only.
-# They run ssot_check.py through its `#!/usr/bin/env python3` line, so
+# The hooks are stdlib Python with no install step. They only read your files.
+# They run ssot_check.py through bin/ssot-check, whose first line is
+# `#!/usr/bin/env python3`, so
 # `python3` must be on PATH (on Windows, a python.org install may provide
 # only `python`/`py`). Available from the v0.2.0 release.
 - id: ssot-check
   name: ssot-check (copied-fact drift)
   description: Verify every copy in .ssot.yaml against its canonical value.
-  entry: ssot_check.py check
+  entry: bin/ssot-check check
   language: script
   # Drift can come from any file, so run on every commit, not only when the
   # manifest changes.
@@ -22,7 +23,7 @@
 - id: ssot-check-validate
   name: ssot-check validate (manifest structure)
   description: Validate .ssot.yaml against the documented schema.
-  entry: ssot_check.py validate
+  entry: bin/ssot-check validate
   language: script
   pass_filenames: false
   # validate reads ./.ssot.yaml, so run it when that file changes.
@@ -31,14 +32,14 @@
 - id: context-drift
   name: context-drift (copied-fact drift)
   description: Verify every copy in .ssot.yaml against its canonical value.
-  entry: ssot_check.py check
+  entry: bin/ssot-check check
   language: script
   pass_filenames: false
   always_run: true
 - id: context-drift-validate
   name: context-drift validate (manifest structure)
   description: Validate .ssot.yaml against the documented schema.
-  entry: ssot_check.py validate
+  entry: bin/ssot-check validate
   language: script
   pass_filenames: false
   files: '^\.ssot\.yaml$'
