@@ -46,7 +46,16 @@ class FormatLikeTests(unittest.TestCase):
                  ("2400", "$2,200.00", "currency", "$2,400.00"),
                  ("1.2.3", "v1.2.0", "semver", "v1.2.3"),
                  ("1.2.3", "1.2.0", "semver", "1.2.3"),
-                 (" new ", "old", "string", "new")]
+                 (" new ", "old", "string", "new"),
+                 # A copy without cents still needs the canonical's.
+                 ("$49.50", "$49", "currency", "$49.50"),
+                 ("$50.00", "$49", "currency", "$50"),
+                 # A copy under 1,000 can't show how it groups thousands.
+                 ("1,268", "950", "integer", "1,268"),
+                 ("1268", "950", "integer", "1268"),
+                 ("1,268", "1100", "integer", "1268"),
+                 ("$1,249.50", "$999", "currency", "$1,249.50"),
+                 ("2.1.0-rc.1", "v2.0.0", "semver", "v2.1.0-rc.1")]
         for canon, copy, ftype, want in cases:
             with self.subTest(canon=canon, copy=copy):
                 self.assertEqual(sc.format_like(canon, copy, ftype), want)
@@ -93,6 +102,34 @@ class FixTests(unittest.TestCase):
         self.assertIn("all rewritten copies in sync", out)
         m = sc.load_manifest(self.mpath)
         self.assertEqual(sc.check(self.root, m, env={})["exit_code"], 0)
+
+    def test_never_deletes_text_captured_with_the_value(self):
+        # The pattern captures more than the value, so writing the value over
+        # the capture would drop "users", "/mo" or the euro sign.
+        for ftype, owner, kit in [("integer", "1,268", "1,100 users"),
+                                  ("integer", "1,268", "**1,100**"),
+                                  ("integer", "12", "twelve"),
+                                  ("currency", "$59", "$49/mo"),
+                                  ("currency", "$59", "$49 per seat"),
+                                  ("currency", "€59", "49€"),
+                                  ("semver", "2.1.0", "2.0.0 (stable)"),
+                                  ("semver", "2.1.0", "latest")]:
+            with self.subTest(kit=kit):
+                self.setup_repo(f"""\
+                    facts:
+                      - name: subs
+                        type: {ftype}
+                        canonical:
+                          file: owner.md
+                          pattern: 'Value: (.+)'
+                        copies:
+                          - file: kit.md
+                            pattern: 'Value: (.+)'
+                    """, owner=f"Value: {owner}\n", kit=f"Value: {kit}\n")
+                code, out = self.run_fix("--write")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"captures more than a plain {ftype}", out)
+                self.assertEqual(self.kit(), f"Value: {kit}\n")
 
     def test_symlink_out_of_the_repo_is_refused_and_left_alone(self):
         # A literal copy path inside the repo that is a symlink to a file

@@ -147,6 +147,19 @@ class NormalizationTests(unittest.TestCase):
         ok2, _ = sc.values_match("v1.2.3", "1.2.4", "semver")
         self.assertFalse(ok2)
 
+    def test_semver_prerelease_and_build(self):
+        for a, b in [("v1.0.0-rc.1", "1.0.0-rc.1"), ("2.1.0-beta", "v2.1.0-beta"),
+                     ("1.2.0+build.5", "1.2.0+build.5"),
+                     ("1.0.0-alpha-2+001", "1.0.0-alpha-2+001")]:
+            self.assertEqual(sc.values_match(a, b, "semver"), (True, ""), a)
+        for a, b in [("1.0.0-rc.1", "1.0.0"), ("1.0.0-rc.1", "1.0.0-rc.2"),
+                     ("1.2.0+build.5", "1.2.0")]:
+            self.assertEqual(sc.values_match(a, b, "semver"), (False, ""), a)
+        # Not versions: a date, an empty part, trailing prose.
+        for bad in ["2026-12-30", "1.0.0-", "1.0.0-rc..1", "1.0.0 (stable)"]:
+            with self.assertRaises(ValueError, msg=bad):
+                sc.normalize_value(bad, "semver")
+
     def test_date_formats(self):
         ok, _ = sc.values_match("2026-07-13", "July 13, 2026", "date")
         self.assertTrue(ok)

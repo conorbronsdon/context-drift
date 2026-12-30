@@ -236,7 +236,8 @@ facts:
     unit in the pattern when it matters. The symbol is ignored and there is
     no conversion between currencies. Does **not** expand
     magnitude suffixes — `$5k` is not a currency amount; keep it `string`.
-  - `semver`: ignores a leading `v`. `v1.2.3` == `1.2.3`.
+  - `semver`: ignores a leading `v`. `v1.2.3` == `1.2.3`. Pre-release and build
+    parts count: `1.2.3-rc.1` ≠ `1.2.3`.
   - `date`: parses common formats (`2026-07-13`, `07/13/2026`, `July 13, 2026`,
     …) to a calendar date and compares.
 - **`monotonic`** — for counts that only grow. If a copy is numerically higher
@@ -517,9 +518,13 @@ python3 ssot_check.py fix --write    # apply it, then re-check
 
 Only the captured value changes, written the way the copy writes numbers:
 canonical `1268` replaces `1,100+` as `1,268+`, and `$2,200.00` stays
-two-decimal. Line endings and the rest of the file are kept. `fix` refuses,
-and lists under **NOT FIXED**, every copy it cannot rewrite with certainty:
+two-decimal. Where the copy shows no style of its own, the canonical's is used:
+`$1,249.50` replaces `$999` in full. Line endings and the rest of the file are
+kept. `fix` refuses, and lists under **NOT FIXED**, every copy it cannot rewrite
+with certainty:
 
+- a copy whose pattern captures more than the value, such as `1,100 users` for
+  an `integer` (tighten the pattern);
 - a copy in another repo (fix it there);
 - a `relation: floor` copy (a person picks the round number) or a `rounding`
   copy (its script writes it);
