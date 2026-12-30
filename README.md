@@ -112,6 +112,7 @@ python3 ssot_check.py <command> [options]
   pointers   check that every pointer marker's target file exists
   budget     simulate agent runtimes' load limits; name the sections cut off
   vendor     check copied-in files (skills, prompts) against their upstream
+  owners     before an edit: what a file owns, what it only copies, and from where
 ```
 
 `check` also runs the manifest's `budgets:` and `vendored:` entries when it
@@ -123,9 +124,9 @@ Common options (`check`, `validate`, `explain`):
 |--------|---------|
 | `-f, --manifest PATH` | Manifest path (default `.ssot.yaml`). |
 | `--root DIR` | Existing directory for relative paths. Defaults to the manifest's directory. An explicit missing, empty-string or non-directory path exits 2. |
-| `--json` | Machine-readable output (`check`, `discover`, `explain`, `fleet`, `pointers`, `budget`, `vendor`). |
+| `--json` | Machine-readable output (`check`, `discover`, `explain`, `fleet`, `pointers`, `budget`, `vendor`, `owners`). |
 | `--fetch` | For cross-repo copies, run `git fetch` in the sibling repo and compare against its remote-tracking ref. Makes a network call and updates that repo's remote-tracking refs and `FETCH_HEAD`; never pulls, rebases, or touches its working tree. Off by default. `check`/`explain`/`fleet`/`vendor`. |
-| `--repo NAME=PATH` | Where a [named repo](#named-repos) is checked out on this machine. Repeatable. `check`/`explain`/`fix`/`fleet`/`pointers`/`vendor`. |
+| `--repo NAME=PATH` | Where a [named repo](#named-repos) is checked out on this machine. Repeatable. `check`/`explain`/`fix`/`fleet`/`pointers`/`vendor`/`owners`. |
 | `--strict` | Exit `1` when a locator's pattern matches more than once. Without it, `check` lists the locator under **AMBIGUOUS LOCATORS** and counts it in `summary.warnings`, but does not fail. `check`. |
 
 `discover` takes `--root DIR`, repeatable `--ignore GLOB`, and `--json`. With
@@ -580,6 +581,87 @@ missing exits `2`.
 `--repo NAME=PATH` applies to every manifest that declares `NAME`, and is a
 configuration error if none does (unless a repo could not be read, which is
 reported instead). `--fetch` and `--json` work as for `check`.
+
+## Owners: look before you edit
+
+`check` finds drift after someone writes it. `owners` answers the question an
+agent should ask first: does this file own the value I am about to change, or
+only copy it?
+
+```bash
+python3 ssot_check.py owners docs/pricing.md site/index.html
+```
+
+```
+docs/pricing.md
+  OWNS 'price' = 2,400 at line 12. Change it here, then update its copies:
+    - site/index.html:40 = 2,400
+site/index.html
+  COPIES 'price' = 2,400 at line 40. Owned by docs/pricing.md:12 = 2,400. Change the owner, not just this copy.
+```
+
+It also names the upstream of a [vendored](#vendored-copies) file, and the
+copies of a file that is an upstream. Each file is looked up in the nearest
+`.ssot.yaml` above it, within its own repository, or in the one given with
+`-f`.
+
+A canonical often lives in one repo while the manifest that tracks it lives in
+another, so nothing in the first repo knows about the copies. Add
+`--fleet FILE` (a [fleet file](#fleet)) to look in every repo's manifest. The
+worktrees of one repository count as the same repository, so this works from a
+task worktree too. A separate clone does not match.
+
+Exit codes: `0` when the lookup ran, whatever it found; `2` when a manifest is
+invalid, no manifest was found, or a repo in the fleet file is missing.
+`--json` and `--repo NAME=PATH` work as elsewhere. It only knows what a
+manifest declares, so an empty answer does not show that a value has no copies.
+
+### As a Claude Code hook
+
+`owners --hook` answers the same question about each edit Claude makes. Add it
+to `.claude/settings.json` in a repo, or to `~/.claude/settings.json` for all
+of them:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ~/context-drift/ssot_check.py owners --hook --fleet ~/fleet.yaml || exit 1",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Drop `--fleet` if you have one repo. Keep `|| exit 1`: Claude Code treats exit
+code 2 as "block this edit", and `python3` exits 2 when the script path is
+wrong.
+
+The hook works out what the file will say after the edit and speaks only when
+that creates drift: a changed owner with copies left behind, a copy that no
+longer agrees with its owner, a reworded line its pattern can no longer find,
+or a change to a vendored file or its upstream. Bringing a copy into line with
+its owner is silent, and so is every other edit.
+
+It is advice, not a gate. Claude Code delivers the note with the edit's result,
+so Claude reads it just after the edit and can correct course in the same turn.
+Edits made through shell commands do not trigger it. Keep `check` in CI or a
+pre-commit hook.
+
+For Codex and other agents, put the lookup in `AGENTS.md`:
+
+```
+Before changing a number, price, version or copied file, run
+`python3 ssot_check.py owners FILE` and make the change where it is owned.
+```
 
 ## Pointers
 

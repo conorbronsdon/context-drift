@@ -1,7 +1,7 @@
 ---
 name: context-drift
 description: Audit documentation drift, stale copied skills, missing SSOT pointers and disconnected setup guides. Use for an SSOT manifest, cross-repo ownership, copied facts or MEMORY.md, AGENTS.md and CLAUDE.md load limits.
-argument-hint: "[discover|check|explain <fact>|pointers|budget|vendor]"
+argument-hint: "[discover|check|explain <fact>|owners <file>|pointers|budget|vendor]"
 ---
 
 # Context Drift
@@ -20,6 +20,11 @@ the user's task when no mode was supplied.
   canonical values and copies with the CLI.
 - **discover**: propose drift-prone facts for a new or expanded manifest.
 - **explain NAME**: inspect one fact's canonical value and copies.
+- **owners FILE**: before changing a value or a copied file, find where it is
+  owned. Run `python3 "$SKILL_DIR/ssot_check.py" owners FILE...`, adding
+  `--fleet FILE` when the user keeps manifests in several repos. Edit the
+  owner, then its copies. An empty answer covers declared facts only. Install
+  the `--hook` form (see the README) only when the user asks for it.
 - **pointers**: trace documentation ownership and access routes using
   [the pointer audit](references/pointer-audit.md). This is an agent workflow.
   Use it even when there are no copied numbers. Start it by running
