@@ -13,6 +13,7 @@ Subcommands:
   fix        rewrite drifted local copies from the canonical value
   fleet      check several repos, one combined report and exit code
   pointers   check that every pointer marker's target exists
+  owners     before an edit: which facts a file owns, which it only copies
 
 Exit codes (check): 0 in sync, 1 drift/staleness found, 2 config/manifest error.
 
@@ -1753,7 +1754,11 @@ def _check_one_copy(root, relpath, cp, cval, ftype, monotonic, siblings,
             res["status"] = "stale_entry"
             res["note"] = "copy file missing or unreadable"
             return res
+    return _compare_copy(res, content, cp, cval, ftype, monotonic)
 
+
+def _compare_copy(res, content, cp, cval, ftype, monotonic):
+    """Fill `res` with the verdict on one copy whose text has been read."""
     val, line, multi, xerr = extract_locator(content, cp)
     if val is None:
         res["status"] = "stale_entry"
@@ -3642,6 +3647,491 @@ def cmd_fleet(args):
 
 
 # --------------------------------------------------------------------------- #
+# owners: the lookup to make before an edit. Given files, say which facts each
+# one owns (and where the copies are), which it only copies (and who owns
+# them), and which vendored files it is a copy or the upstream of. `--hook`
+# answers the same question about one pending Claude Code edit, and speaks only
+# when that edit would create drift. Reads files; never writes or fetches.
+# --------------------------------------------------------------------------- #
+OWNERS_MAX_COPIES = 20
+# Claude Code replaces hook context over 10,000 characters with a preview.
+OWNERS_HOOK_CHARS = 9000
+
+
+class _PlainReader:
+    """Reads siblings as plain files. `owners` needs their values, not the
+    checkout metadata _SiblingReader runs git for."""
+
+    def read(self, path):
+        content = _read_file(path)
+        return content, "local" if content is not None else "not readable"
+
+
+def _existing_dir(path):
+    d = os.path.dirname(os.path.abspath(path))
+    while not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    return d
+
+
+class _FileMatcher:
+    """Decides whether two paths are the same file, treating the worktrees of
+    one repository as one: an agent edits its own worktree while a manifest
+    elsewhere names the main checkout."""
+
+    def __init__(self):
+        self._dirs = {}
+
+    def identity(self, path):
+        """(git common dir, path inside the work tree), or None."""
+        d = _existing_dir(path)
+        if d not in self._dirs:
+            out = _git(["rev-parse", "--show-toplevel", "--git-common-dir"], d)
+            lines = out.splitlines() if out else []
+            self._dirs[d] = (
+                (os.path.realpath(lines[0]),
+                 os.path.realpath(os.path.join(d, lines[1])))
+                if len(lines) == 2 else None)
+        found = self._dirs[d]
+        if not found:
+            return None
+        rel = _rel_under_root(found[0], path)
+        return (found[1], rel) if rel else None
+
+    def same(self, path, target):
+        if not path:
+            return False
+        if os.path.normcase(os.path.realpath(path)) == \
+                os.path.normcase(os.path.realpath(target)):
+            return True
+        # Ask git only about a path that ends the way the target's does.
+        mine = self.identity(target)
+        if not mine or not path.replace(os.sep, "/").endswith("/" + mine[1]):
+            return False
+        return self.identity(path) == mine
+
+
+def nearest_manifest(path):
+    """The .ssot.yaml governing a file: the first one found walking up from
+    it, not looking past the top of the file's repository."""
+    d = _existing_dir(path)
+    while True:
+        cand = os.path.join(d, ".ssot.yaml")
+        if os.path.isfile(cand):
+            return cand
+        if os.path.exists(os.path.join(d, ".git")) or os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+
+
+def _owner_loc(root, loc_file, repo, repos, primary):
+    """Describe where a locator points, with a path the reader can open."""
+    abspath, display, cross, _ = _locate(root, loc_file, repo, repos)
+    abspath = os.path.abspath(abspath) if abspath else None
+    if abspath and (cross or not primary):
+        display = abspath
+    return {"file": display, "path": abspath}
+
+
+def _short_note(note):
+    note = " ".join(str(note or "").split())
+    return note if len(note) <= 240 else note[:237] + "..."
+
+
+def _value_of(content, loc):
+    if content is None:
+        return None, None
+    value, line, _, _ = extract_locator(content, loc)
+    return value, line
+
+
+def _owned_fact(root, fact, repos, ignore_paths, is_target, before, after,
+                primary):
+    """Finding for a target that holds the fact's canonical value. `after` is
+    None for a plain lookup, else the file's text once the edit is applied."""
+    canon = fact["canonical"]
+    ftype = fact.get("type", "string")
+    value, line = _value_of(before, canon)
+    finding = {"role": "owner", "fact": fact["name"], "value": value,
+               "line": line, "note": _short_note(fact.get("note"))}
+    current = value
+    if after is not None:
+        new, _ = _value_of(after, canon)
+        if value is None or (new is not None
+                             and values_match(value, new, ftype)[0]):
+            return None  # nothing was declared here yet, or it is unchanged
+        finding["new_value"] = new
+        current = new if new is not None else value
+    monotonic = str(fact.get("monotonic", "")).lower() == "true"
+    copies = []
+    for cp in fact.get("copies") or []:
+        concretes = [cp["file"]] if cp.get("repo") else \
+            _expand_copy_files(root, cp["file"], ignore_paths)
+        for concrete in concretes:
+            row = _owner_loc(root, concrete, cp.get("repo"), repos, primary)
+            if current is None:
+                row["status"] = "unverified"
+            elif after is not None and is_target(concrete, cp.get("repo")):
+                res = _compare_copy({}, after, cp, current, ftype, monotonic)
+                row.update({k: res[k] for k in ("status", "value", "line")
+                            if k in res})
+            else:
+                res = _check_one_copy(root, concrete, cp, current, ftype,
+                                      monotonic, _PlainReader(), repos)
+                row.update({k: res[k] for k in ("status", "value", "line")
+                            if k in res})
+            copies.append(row)
+    if after is not None and finding["new_value"] is not None:
+        copies = [c for c in copies if c["status"] != "in_sync"]
+        if not copies:
+            return None
+    finding["copies"] = copies
+    return finding
+
+
+def _copied_fact(root, fact, cp, repos, is_target, before, after, primary):
+    """Finding for a target that holds a declared copy of the fact."""
+    canon = fact["canonical"]
+    ftype = fact.get("type", "string")
+    owner = _owner_loc(root, canon["file"], canon.get("repo"), repos, primary)
+    if after is not None and is_target(canon["file"], canon.get("repo")):
+        text = after
+    else:
+        text = _read_file(owner["path"]) if owner["path"] else None
+    owner["value"], owner["line"] = _value_of(text, canon)
+    value, line = _value_of(before, cp)
+    finding = {"role": "copy", "fact": fact["name"], "value": value,
+               "line": line, "owner": owner, "note": _short_note(cp.get("note"))}
+    if after is None:
+        return finding
+    new, _ = _value_of(after, cp)
+    if new == value:
+        return None
+    if new is not None and owner["value"] is not None:
+        if cp.get("relation") == "floor":
+            agrees = compare_floor(owner["value"], new,
+                                   cp.get("max_gap_pct"))[0]
+        else:
+            agrees = values_match(owner["value"], new, ftype,
+                                  cp.get("rounding"))[0]
+        if agrees:
+            return None  # the edit brings the copy into line with its owner
+    finding["new_value"] = new
+    return finding
+
+
+def _vendored_findings(root, manifest, repos, matcher, target, before, after,
+                       primary):
+    out = []
+    for v in manifest.get("vendored") or []:
+        name = v.get("name") or v["file"]
+        up = v.get("upstream") or {}
+        marker = v.get("local_section")
+        copy = _owner_loc(root, v["file"], None, repos, primary)
+        source = _owner_loc(root, up["file"], up.get("repo"), repos,
+                            primary) if up else None
+        if matcher.same(copy["path"], target):
+            finding = {"role": "vendored", "name": name, "upstream": source,
+                       "local_section": marker, "adapted": "sha256" in up,
+                       "note": _short_note(v.get("note"))}
+            if after is not None:
+                body = _above_marker(after, marker)
+                if before is not None and body == _above_marker(before,
+                                                                marker):
+                    continue
+                if source and source["path"] and \
+                        body == _read_file(source["path"]):
+                    continue  # re-copied from upstream
+            out.append(finding)
+        if source and matcher.same(source["path"], target):
+            if after is not None:
+                if after == before:
+                    continue
+                local = _read_file(copy["path"])
+                if before is not None and local is not None:
+                    in_sync = (_sha(before) == str(up["sha256"]).lower()
+                               if "sha256" in up else
+                               _above_marker(local, marker) == before)
+                    # Say it once, when the two part ways, not on every
+                    # later edit to a file whose copy is already behind.
+                    if not in_sync or _above_marker(local, marker) == after:
+                        continue
+            out.append({"role": "upstream", "name": name, "copy": copy,
+                        "note": _short_note(v.get("note"))})
+    return out
+
+
+def find_owners(target, manifests, after=None, repo_overrides=None, env=None,
+                matcher=None):
+    """Everything `manifests` declares about one file. `manifests` is a list
+    of (path, manifest, primary); `after` is the text a pending edit would
+    leave, which limits the findings to drift that edit creates."""
+    matcher = matcher or _FileMatcher()
+    before = _read_file(target)
+    findings = []
+    for mpath, manifest, primary in manifests:
+        root = os.path.dirname(os.path.abspath(mpath))
+        declared = manifest.get("repos") or {}
+        repos = resolve_repos(root, manifest,
+                              {n: p for n, p in (repo_overrides or {}).items()
+                               if n in declared}, env)
+        ignore_paths = manifest.get("ignore_paths") or []
+
+        def is_target(loc_file, repo):
+            return matcher.same(_locate(root, loc_file, repo, repos)[0],
+                                target)
+
+        found = []
+        for fact in manifest.get("facts") or []:
+            canon = fact["canonical"]
+            if is_target(canon["file"], canon.get("repo")):
+                found.append(_owned_fact(root, fact, repos, ignore_paths,
+                                         is_target, before, after, primary))
+            for cp in fact.get("copies") or []:
+                files = [cp["file"]] if cp.get("repo") else \
+                    _expand_copy_files(root, cp["file"], ignore_paths)
+                if any(is_target(f, cp.get("repo")) for f in files):
+                    found.append(_copied_fact(root, fact, cp, repos,
+                                              is_target, before, after,
+                                              primary))
+        found += _vendored_findings(root, manifest, repos, matcher, target,
+                                    before, after, primary)
+        for f in found:
+            if f:
+                f["manifest"] = os.path.abspath(mpath)
+                findings.append(f)
+    return findings
+
+
+def _load_valid_manifest(path):
+    manifest = load_manifest(path)
+    errors = validate_manifest(manifest)
+    if errors:
+        raise ManifestError(errors[0])
+    return manifest
+
+
+def _at(row):
+    """`file:line = value`, or why there is no value to show."""
+    if not row["path"]:
+        return f"{row['file']} (repo not checked out here)"
+    if row.get("value") is None:
+        why = "value not found" if os.path.isfile(row["path"]) \
+            else "file not found"
+        return f"{row['file']} ({why})"
+    line = f":{row['line']}" if row.get("line") else ""
+    return f"{row['file']}{line} = {row['value']}"
+
+
+def _held(f):
+    """The value a looked-up file holds for a fact, and where."""
+    if f["value"] is None:
+        return (" (its pattern matches nothing here now; fix the entry in "
+                f"{f['manifest']})")
+    line = f" at line {f['line']}" if f["line"] else ""
+    return f" = {f['value']}{line}"
+
+
+def describe_owner(f):
+    """Lines of plain advice for one finding; shared by the CLI and hook."""
+    pending = "new_value" in f
+    if f["role"] == "owner":
+        n = len(f["copies"])
+        if pending and f["new_value"] is None:
+            head = (f"This edit removes or rewords '{f['fact']}' "
+                    f"({f['value']}), which this file owns. Update its "
+                    f"canonical pattern in {f['manifest']}. Declared copies:")
+        elif pending:
+            head = (f"This edit changes '{f['fact']}' from {f['value']} to "
+                    f"{f['new_value']}. This file owns it; "
+                    f"{n} cop{'y' if n == 1 else 'ies'} still to update:")
+        else:
+            head = (f"OWNS '{f['fact']}'" + _held(f) +
+                    (". Change it here, then update its copies:" if n else
+                     ". No declared copies."))
+        lines = [head] + [f"  - {_at(c)}"
+                          for c in f["copies"][:OWNERS_MAX_COPIES]]
+        if n > OWNERS_MAX_COPIES:
+            lines.append(f"  - ... and {n - OWNERS_MAX_COPIES} more")
+    elif f["role"] == "copy":
+        owner = _at(f["owner"])
+        if pending and f["new_value"] is None:
+            lines = [f"This edit removes or rewords a declared copy of "
+                     f"'{f['fact']}' ({f['value']}). If that is intended, "
+                     f"update its entry in {f['manifest']}. "
+                     f"The owner is {owner}."]
+        elif pending:
+            was = f" from {f['value']}" if f["value"] is not None else ""
+            lines = [f"This edit sets '{f['fact']}'{was} to "
+                     f"{f['new_value']}, but this file only copies it. The "
+                     f"owner is {owner}. If the value really changed, change "
+                     "the owner and every copy; otherwise restore it."]
+        else:
+            lines = [f"COPIES '{f['fact']}'" + _held(f) +
+                     f". Owned by {owner}. Change the owner, not just this "
+                     "copy."]
+    elif f["role"] == "vendored":
+        src = f["upstream"]["file"] if f["upstream"] else None
+        if f["adapted"]:
+            text = (f"VENDORED '{f['name']}': a reviewed adaptation of {src}. "
+                    "After changing it, review and update its sha256 pin.")
+        elif src:
+            text = (f"VENDORED '{f['name']}': a copy of {src}. Change that "
+                    "file and re-copy it; an edit made only here is drift.")
+        else:
+            text = (f"VENDORED '{f['name']}': pinned by sha256, with no "
+                    "upstream declared. An edit here breaks the pin.")
+        if f["local_section"]:
+            text += (f" Text from {f['local_section']!r} down is local and "
+                     "free to edit.")
+        lines = [text]
+    else:
+        lines = [f"UPSTREAM of '{f['name']}': {f['copy']['file']} is a copy "
+                 "of this file. Re-copy it after this change."]
+    if f.get("note"):
+        lines.append(f"  note: {f['note']}")
+    return lines
+
+
+def _pending_text(tool_input, before):
+    """The file's text after a Claude Code Edit or Write, or None when the
+    payload does not describe one that would succeed."""
+    if isinstance(tool_input.get("content"), str):
+        return tool_input["content"].replace("\r\n", "\n")
+    old, new = tool_input.get("old_string"), tool_input.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
+    if before is None or not old:
+        return new if not old and not before else None
+    if old not in before:
+        return None
+    return before.replace(old, new, -1 if tool_input.get("replace_all")
+                          else 1)
+
+
+def _owner_manifests(target, args, fleet_entries, matcher, problems):
+    """[(path, manifest, primary)] to consult for one file. The file's own
+    manifest comes first, so its worktree wins over the fleet's checkout."""
+    candidates = []
+    own = args.manifest or nearest_manifest(target)
+    if own:
+        candidates.append((own, True))
+    for entry in fleet_entries:
+        name = os.path.expanduser(entry["manifest"])
+        path = os.path.join(entry["path"], name)
+        if not os.path.isdir(entry["path"]):
+            problems.append(f"fleet repo not found: {entry['path']}")
+        elif os.path.isfile(path) or entry["explicit"]:
+            candidates.append((path, False))
+    out = []
+    for path, primary in candidates:
+        if any(matcher.same(path, seen) for seen, _, _ in out):
+            continue
+        try:
+            out.append((path, _load_valid_manifest(path), primary))
+        except ManifestError as exc:
+            problems.append(f"{path}: {exc}")
+    return out
+
+
+def _owners_hook(args, fleet_entries, overrides, problems):
+    """Answer one Claude Code PreToolUse event. Never returns 2: Claude Code
+    reads that as "block this edit"."""
+    try:
+        # Bytes, because Windows would decode the payload as cp1252.
+        event = json.loads(getattr(sys.stdin, "buffer", sys.stdin).read())
+        tool_input = event["tool_input"]
+        target = tool_input["file_path"]
+        if not isinstance(target, str):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        print("ssot-check: owners --hook expects a PreToolUse event for Edit "
+              "or Write on stdin", file=sys.stderr)
+        return 1
+    target = os.path.join(str(event.get("cwd") or "."), target)
+    matcher = _FileMatcher()
+    manifests = _owner_manifests(target, args, fleet_entries, matcher,
+                                 problems)
+    after = _pending_text(tool_input, _read_file(target))
+    findings = [] if after is None else find_owners(
+        target, manifests, after=after, repo_overrides=overrides,
+        matcher=matcher)
+    lines = []
+    for f in findings:
+        lines += describe_owner(f)
+    lines += [f"Ownership lookup incomplete: {p}"
+              for p in dict.fromkeys(problems)]
+    if lines:
+        text = f"context-drift, about {target}:\n" + "\n".join(lines)
+        if len(text) > OWNERS_HOOK_CHARS:
+            text = text[:OWNERS_HOOK_CHARS] + \
+                "\n(cut short; run `ssot_check.py owners FILE` for the rest)"
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "additionalContext": text}}))
+    return 0
+
+
+def cmd_owners(args):
+    problems = []
+    fleet_entries, overrides = [], {}
+    try:
+        overrides = _repo_overrides(args)
+        if args.fleet:
+            fleet_entries = load_fleet_file(args.fleet)
+    except ManifestError as exc:
+        if not args.hook:
+            return _fail_config(str(exc))
+        problems.append(str(exc))
+    if args.hook:
+        return _owners_hook(args, fleet_entries, overrides, problems)
+    if not args.files:
+        return _fail_config("owners: give at least one file")
+    matcher = _FileMatcher()
+    files, unread, declared = [], [], set()
+    for name in args.files:
+        manifests = _owner_manifests(name, args, fleet_entries, matcher,
+                                     problems)
+        for _, manifest, _ in manifests:
+            declared.update(manifest.get("repos") or {})
+        if not manifests:
+            unread.append(name)
+        files.append({"file": name,
+                      "manifests": [os.path.abspath(p)
+                                    for p, _, _ in manifests],
+                      "findings": find_owners(
+                          name, manifests, repo_overrides=overrides,
+                          matcher=matcher)})
+    problems = list(dict.fromkeys(problems))
+    unknown = sorted(n for n in overrides if n not in declared)
+    if unknown and not problems:
+        return _fail_config("--repo names a repo no manifest declares: " +
+                            ", ".join(unknown))
+    if unread and not problems:
+        problems.append("no .ssot.yaml found for " + ", ".join(unread) +
+                        " (name one with -f or --fleet)")
+    code = 2 if problems else 0
+    if args.json:
+        print(json.dumps({"version": __version__, "files": files,
+                          "problems": problems, "exit_code": code}, indent=2,
+                         ensure_ascii=False))
+        return code
+    for row in files:
+        if not row["manifests"]:
+            continue
+        _print(row["file"])
+        for f in row["findings"]:
+            for line in describe_owner(f):
+                _print(f"  {line}")
+        if not row["findings"]:
+            _print("  No declared fact or vendored file here (looked in "
+                   f"{', '.join(row['manifests'])}).")
+    for p in problems:
+        _fail_config(p)
+    return code
+
+
+# --------------------------------------------------------------------------- #
 # fix: rewrite drifted copies from their canonical value. The only command
 # that edits files, so it is narrow on purpose: a dry run (a diff) unless
 # --write; local copies with an exact relation and a regex locator only; and
@@ -4250,6 +4740,24 @@ def build_parser():
     _add_fetch(vd)
     _add_repo(vd)
     vd.set_defaults(func=cmd_vendor)
+
+    ow = sub.add_parser("owners",
+                        help="before editing files: which facts they own, "
+                             "which they only copy, and what is vendored")
+    ow.add_argument("files", nargs="*", metavar="FILE")
+    ow.add_argument("-f", "--manifest", default=None,
+                    help="manifest to consult (default: the nearest "
+                         ".ssot.yaml above each file, within its repo)")
+    ow.add_argument("--fleet", metavar="FILE",
+                    help="also consult the manifest of every repo in this "
+                         "fleet file, so facts declared in other repos count")
+    ow.add_argument("--hook", action="store_true",
+                    help="answer a Claude Code PreToolUse event on stdin, "
+                         "only when the edit would create drift")
+    ow.add_argument("--json", action="store_true",
+                    help="machine-readable output")
+    _add_repo(ow)
+    ow.set_defaults(func=cmd_owners)
     return p
 
 
@@ -4260,7 +4768,7 @@ def main(argv=None):
     # owned by the top-level parser and must not be swept into the default
     # subcommand — doing so routed `--version` to `check`, which rejected it.
     known = {"check", "validate", "discover", "explain", "fix", "fleet",
-             "pointers", "budget", "vendor"}
+             "pointers", "budget", "vendor", "owners"}
     global_opts = {"-h", "--help", "--version"}
     # Only the first token can select a subcommand. Option values such as
     # --manifest check or --root budget may themselves look like commands.

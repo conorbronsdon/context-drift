@@ -6,6 +6,17 @@ All notable changes to ssot-check are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`owners FILE...`**: says which declared facts a file owns and where their
+  copies are, which it only copies and who owns them, and which vendored files
+  it is a copy or the upstream of. `--fleet` also consults other repos'
+  manifests, so a canonical in a repo with no manifest of its own is covered.
+  Worktrees of one repository are matched to each other.
+- **`owners --hook`**: a Claude Code `PreToolUse` hook that tells Claude about
+  an edit that creates drift, and stays silent for every other edit. It is
+  advisory and never blocks.
+
 ### Changed
 
 - The pre-commit framework hooks start in roughly half the time. They run the
