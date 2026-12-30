@@ -778,7 +778,11 @@ def normalize_value(value, ftype):
         return _decimal_text(Decimal(n))
     if ftype == "semver":
         s = v.lstrip("vV")
-        if not re.fullmatch(r"\d+(?:\.\d+)*(?:\.[0-9xX*]+)?", s):
+        # Pre-release and build parts ("-rc.1", "+build.5") need a dotted core,
+        # so a date such as 2026-07-13 is not read as a version.
+        ids = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+        if not re.fullmatch(r"\d+(?:\.\d+)*(?:\.[0-9xX*]+)?|"
+                            rf"\d+(?:\.\d+)+(?:-{ids})?(?:\+{ids})?", s):
             raise ValueError(f"not a semver: {value!r}")
         return s
     if ftype == "date":
@@ -4155,7 +4159,9 @@ def format_like(canonical, copy, ftype):
     """Write the canonical value the way the copy writes its values.
 
     '1268' into a copy written '1,100+' gives '1,268+'; '$1500' into '1,200'
-    gives '1,500'. Returns None when the value cannot be carried over.
+    gives '1,500'. What the copy does not show comes from the canonical:
+    '$1,249.50' into '$999' gives '$1,249.50'. Returns None when the value
+    cannot be carried over.
     """
     plus = "+" if copy.strip().endswith("+") else ""
     if ftype == "string":
@@ -4169,9 +4175,12 @@ def format_like(canonical, copy, ftype):
     except ValueError:
         return None
     body = _strip_trailing_plus(copy)
+    # Under four digits, a copy says nothing about how it groups thousands.
+    style = body if re.search(r"\d{4}|\d\D\d{3}", body.partition(".")[0]) \
+        else canonical
     sep = ","
     for cand in (",", "_", " "):
-        if re.search(r"\d" + re.escape(cand) + r"\d{3}", body):
+        if re.search(r"\d" + re.escape(cand) + r"\d{3}", style):
             sep = cand
             break
     else:
@@ -4182,6 +4191,8 @@ def format_like(canonical, copy, ftype):
     symbol = body[:1] if body[:1] in CURRENCY_SYMBOLS else ""
     whole, _, frac = norm.partition(".")
     m = re.search(r"\.(\d+)$", body)
+    if frac and not m:  # the copy shows no cents, so write the canonical's
+        m = re.search(r"\.(\d+)$", _strip_trailing_plus(canonical))
     if m:
         frac = frac.ljust(len(m.group(1)), "0")
     text = (_group_thousands(whole, sep) if sep else whole)
@@ -4268,6 +4279,14 @@ def plan_fixes(root, manifest, result, snapshots=None):
                 continue
             if old != res["value"]:
                 refusals.append((name, rel, "copy changed since check"))
+                continue
+            try:
+                normalize_value(old, ftype)
+            except ValueError:
+                # Writing over "1,100 users" would delete "users".
+                refusals.append((name, rel, "the pattern captures more than "
+                                 f"a plain {ftype} value; tighten it or fix "
+                                 "by hand"))
                 continue
             new = format_like(cval, old, ftype)
             ok = new is not None and values_match(cval, new, ftype)[0]

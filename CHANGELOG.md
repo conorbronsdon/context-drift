@@ -23,6 +23,17 @@ All notable changes to ssot-check are documented here. The format follows
   CLI through the new `bin/ssot-check`, which lets Python reuse its compiled
   copy. `python3 ssot_check.py` works as before.
 
+### Fixed
+
+- `fix` no longer deletes text that a pattern captures along with the value.
+  `1,100 users` became `1,268`, and `49€` became `59`. These copies are now
+  listed under **NOT FIXED**.
+- `fix` keeps the canonical's cents and thousands separators when the copy
+  shows neither. `$49.50` was written over `$49` as `$49.5`, and `$1,249.50`
+  over `$999` as `$1249.5`.
+- `semver` accepts pre-release and build parts. `1.0.0-rc.1` was reported as
+  drifted from an identical copy.
+
 ## [0.4.0] — 2026-12-13
 
 ### Added
